@@ -5,12 +5,22 @@ import { appState, setSource } from '@/stores/app'
 import Icon from '@/components/common/Icon.vue'
 
 const active = computed(() => appState.status?.activeSource || 'tangl')
-const dwh = computed(() => appState.status?.sources?.dwh || null)
-const dwhAvailable = computed(() => dwh.value?.available !== false)
+const native = computed(() => appState.status?.sources?.bimcontour || null)
+const nativeAvailable = computed(() => native.value?.available !== false)
+const nativeTitle = computed(() => {
+  if (!nativeAvailable.value) {
+    return 'BimContour недоступен: ' + (native.value?.reason || 'источник не подключён')
+  }
+  const info = native.value
+  const counts = info
+    ? ` · моделей: ${info.models ?? 0}, версий: ${info.versions ?? 0}`
+    : ''
+  return `BimContour — данные, выгруженные Revit-плагином BimContour BI${counts}`
+})
 
 function choose(source) {
   if (source === active.value) return
-  if (source === 'dwh' && !dwhAvailable.value) return
+  if (source === 'bimcontour' && !nativeAvailable.value) return
   setSource(source)
 }
 </script>
@@ -31,14 +41,14 @@ function choose(source) {
     <button
       type="button"
       class="source-switch__item"
-      :class="{ 'is-active': active === 'dwh' }"
-      :disabled="!dwhAvailable"
-      :title="dwhAvailable ? 'DWH — резервный источник' : 'DWH недоступен: ' + (dwh?.reason || 'источник не подключён')"
-      @click="choose('dwh')"
+      :class="{ 'is-active': active === 'bimcontour' }"
+      :disabled="!nativeAvailable"
+      :title="nativeTitle"
+      @click="choose('bimcontour')"
     >
-      <span class="pbi-dot" :class="dwhAvailable ? 'pbi-dot--warn' : 'pbi-dot--bad'" />
+      <span class="pbi-dot" :class="nativeAvailable ? 'pbi-dot--good' : 'pbi-dot--bad'" />
       <Icon name="database" :size="12" />
-      <span>DWH</span>
+      <span>BimContour</span>
     </button>
   </div>
 </template>

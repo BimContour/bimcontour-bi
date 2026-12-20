@@ -15,6 +15,17 @@ const reportName = computed(() =>
 const reportCurrent = computed(() => appState.page === 'report')
 
 const demo = computed(() => apiState.mode === 'mock')
+const activeSource = computed(() => appState.status?.activeSource || 'tangl')
+const isBimContour = computed(() => activeSource.value === 'bimcontour')
+const brandSub = computed(() => (
+  activeSource.value === 'bimcontour'
+    ? 'BIM-данные BimContour · выгрузка из Revit'
+    : activeSource.value === 'dwh' ? 'BIM-данные DWH' : 'BIM-данные Tangl Cloud'
+))
+const nativeHint = computed(() => {
+  const info = appState.status?.sources?.bimcontour || {}
+  return `BimContour: ${info.models ?? 0} моделей, ${info.versions ?? 0} версий, ${info.elements ?? 0} элементов. Выгрузка — плагином BimContour BI в Revit.`
+})
 /**
  * Идёт любая работа с данными: синхронизация (в т.ч. запущенная с листа/вьюера),
  * автоматическое обновление снимка отчёта после неё или ручное «Обновить отчёт».
@@ -96,7 +107,7 @@ function goModels() {
       <span class="app-logo" aria-hidden="true">BI</span>
       <span class="app-brand">
         <span class="app-brand__name">BimContour BI</span>
-        <span class="app-brand__sub">BIM-данные Tangl Cloud</span>
+        <span class="app-brand__sub">{{ brandSub }}</span>
       </span>
       <span v-if="demo" class="pbi-badge pbi-badge--warn app-header__demo">Демо</span>
     </button>
@@ -142,7 +153,12 @@ function goModels() {
     <div class="app-header__controls">
       <SourceSwitch />
       <span class="pbi-sep app-header__sep" />
-      <TokenChip />
+      <TokenChip v-if="!isBimContour" />
+      <span v-else class="app-header__native" :title="nativeHint">
+        <span class="pbi-dot pbi-dot--good" />
+        <Icon name="database" :size="13" />
+        <span>Локальное хранилище</span>
+      </span>
       <button
         type="button"
         class="pbi-btn pbi-btn--primary app-header__refresh"
@@ -221,6 +237,27 @@ function goModels() {
 
 .app-header__demo {
   margin-left: 2px;
+}
+
+.app-header__native {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--pbi-border-strong);
+  border-radius: 13px;
+  background: var(--pbi-surface);
+  color: var(--pbi-fg);
+  font-size: var(--pbi-fs-small);
+  white-space: nowrap;
+  flex: none;
+}
+
+.app-header__native .pbi-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
 }
 
 .app-nav {

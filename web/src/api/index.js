@@ -95,6 +95,7 @@ export const api = {
   reportPlan: (params) => call('reportPlan', [params]),
 
   viewerSession: (versionId) => call('viewerSession', [versionId]),
+  bimcontourGeometry: (params) => call('bimcontourGeometry', [params]),
 }
 
 /** Разовая проверка: поднят ли backend. Таймаут (сервер занят расчётом) повторяем один раз. */

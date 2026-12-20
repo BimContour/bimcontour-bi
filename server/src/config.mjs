@@ -36,6 +36,13 @@ export const TANGL = {
   companyIdFallback: process.env.BIMCONTOUR_TANGL_COMPANY_ID || '',
 };
 
+// Второй источник данных — BimContour Storage (отдельный открытый сервис
+// BimContour/bimcontour-storage, по умолчанию http://127.0.0.1:8788).
+// BI читает из него каталог моделей, поля и строки; Revit-плагин пишет туда выгрузки.
+export const BIMCONTOUR_STORAGE_URL = String(
+  process.env.BIMCONTOUR_STORAGE_URL || 'http://127.0.0.1:8788',
+).replace(/\/+$/, '');
+
 // Network timings: first getTable for a new column batch may build Tangl cache for minutes.
 export const HTTP = {
   timeoutMs: 15 * 60 * 1000,

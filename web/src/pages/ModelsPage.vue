@@ -67,16 +67,24 @@ const rangeTo = computed(() => Math.min(total.value, appState.modelsPage * appSt
 
 const token = computed(() => appState.status?.token || null)
 const tokenValid = computed(() => !!token.value?.valid)
-const sourceLabel = computed(() =>
-  appState.status?.activeSource === 'dwh' ? 'DWH (резервный)' : 'Tangl Cloud',
-)
+const activeSource = computed(() => appState.status?.activeSource || 'tangl')
+const isBimContour = computed(() => activeSource.value === 'bimcontour')
+const nativeInfo = computed(() => appState.status?.sources?.bimcontour || null)
+const sourceLabel = computed(() => {
+  if (isBimContour.value) return 'BimContour (данные из Revit)'
+  return activeSource.value === 'dwh' ? 'DWH (резервный)' : 'Tangl Cloud'
+})
+const emptyModelsHint = computed(() => (
+  isBimContour.value
+    ? 'В хранилище BimContour пока нет моделей. Откройте модель в Revit и выгрузите её кнопкой «BimContour BI» на ленте BimContour — модель появится здесь.'
+    : 'Измените поисковый запрос или нажмите «Обновить данные» в шапке, чтобы перечитать каталог моделей из Tangl.'
+))
 const syncedSetsCount = computed(
   () => appState.syncSets.length || appState.status?.db?.syncedSets || 0,
 )
 const syncedModelIds = computed(
   () => new Set(appState.syncSets.map((set) => set.modelId).filter(Boolean)),
 )
-const dwhAvailable = computed(() => appState.status?.sources?.dwh?.available !== false)
 const demo = computed(() => apiState.mode === 'mock')
 
 const selectedCount = computed(() => appState.selectedModels.length)
@@ -244,7 +252,7 @@ onMounted(() => {
 
     <!-- статус данных: токен, источник, наборы, каталог -->
     <div class="models-status">
-      <div class="models-status__item">
+      <div v-if="!isBimContour" class="models-status__item">
         <span class="pbi-dot" :class="tokenValid ? 'pbi-dot--good' : 'pbi-dot--bad'" />
         <span class="models-status__label">Токен Tangl</span>
         <span class="models-status__value">
@@ -254,12 +262,20 @@ onMounted(() => {
           <template v-else>нет данных</template>
         </span>
       </div>
+      <div v-else class="models-status__item">
+        <span class="pbi-dot pbi-dot--good" />
+        <span class="models-status__label">Хранилище BimContour</span>
+        <span class="models-status__value">
+          {{ fmtInt(nativeInfo?.models || 0) }} моделей · {{ fmtInt(nativeInfo?.versions || 0) }} версий ·
+          {{ fmtInt(nativeInfo?.elements || 0) }} элементов
+        </span>
+      </div>
       <div class="models-status__item">
         <Icon name="database" :size="13" class="muted" />
         <span class="models-status__label">Источник</span>
         <span class="models-status__value">
           {{ sourceLabel }}
-          <span v-if="!dwhAvailable" class="muted">· DWH недоступен</span>
+          <span v-if="isBimContour" class="muted">· выгрузки плагина BimContour BI</span>
         </span>
       </div>
       <div class="models-status__item">
@@ -308,7 +324,7 @@ onMounted(() => {
           icon="database"
           compact
           title="Модели не найдены"
-          text="Измените поисковый запрос или нажмите «Обновить данные» в шапке, чтобы перечитать каталог моделей из Tangl."
+          :text="emptyModelsHint"
         />
 
         <table v-else class="models-table">

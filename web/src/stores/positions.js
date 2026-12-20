@@ -419,7 +419,7 @@ async function loadColumns({ force = false } = {}) {
   const versionId = positionsState.syncedSet?.versionId
   if (!versionId) {
     positionsState.columnsError =
-      'Нет синхронизированной версии модели — каталог полей Tangl недоступен. Синхронизируйте модель на странице «Модели».'
+      'Нет синхронизированной версии модели — каталог полей недоступен. Синхронизируйте модель на странице «Модели».'
     return
   }
   if (!force && positionsState.columnsVersionId === versionId && positionsState.columns.length) return

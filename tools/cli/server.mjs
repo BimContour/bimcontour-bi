@@ -163,7 +163,10 @@ async function cmdHealth() {
       say(`Компания:     ${t.companyId} (${src})`);
     }
     const src = status.sources || {};
-    say(`Источник: ${status.activeSource || '?'} (Tangl: ${src.tangl?.available ? 'ok' : 'нет'}, DWH: ${src.dwh?.available ? 'ok' : 'нет — ' + (src.dwh?.reason || '?')})`);
+  const native = src.bimcontour?.available
+    ? `ok — моделей ${src.bimcontour.models}, версий ${src.bimcontour.versions}`
+    : 'недоступен — ' + (src.bimcontour?.reason || '?');
+  say(`Источник: ${status.activeSource || '?'} (Tangl: ${src.tangl?.available ? 'ok' : 'нет'}, BimContour: ${native}, DWH: ${src.dwh?.available ? 'ok' : 'нет — ' + (src.dwh?.reason || '?')})`);
     const d = status.db || {};
     say(`БД: моделей ${d.models ?? '?'}, версий ${d.versions ?? '?'}, наборов ${d.syncedSets ?? '?'}, элементов ${d.elements ?? '?'}, отчётов ${d.reports ?? '?'}, совпадений отчётов ${d.reportMatches ?? '?'}`);
   }

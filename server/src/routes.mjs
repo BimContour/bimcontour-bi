@@ -4,6 +4,7 @@ import path from 'node:path';
 import { APP, PORT, TANGL, WEB_DIST, RAW_DIR } from './config.mjs';
 import * as db from './db.mjs';
 import * as dwh from './sources/dwh.mjs';
+import * as bimcontour from './sources/bimcontour.mjs';
 import { getTokenInfo } from './token.mjs';
 import { fetchMetaModelsList } from './tangl.mjs';
 import { getColumnNames, buildColumnsPayload, clearColumnCache } from './catalog.mjs';
@@ -47,6 +48,7 @@ const startedAt = Date.now();
 
 const SOURCES = {
   tangl: { available: true },
+  bimcontour: { available: true },
   dwh: { available: false, reason: 'DWH-источник не реализован в v1 (отдельная задача task-5)' },
 };
 
@@ -112,6 +114,47 @@ function mapModelRow(row, setMap, allVersions) {
   };
 }
 
+/**
+ * Приводит ответ каталога BimContour Storage к формату /api/models BI:
+ * добавляет признак synced (набор уже материализован в sync_sets) и сортировку.
+ */
+function mapNativeCatalog(catalog, setMap) {
+  return (catalog.items || []).map((model) => {
+    const versions = (model.versions || []).map((version) => {
+      const set = setMap.get(version.id);
+      return {
+        id: version.id,
+        versionIndex: version.versionIndex ?? null,
+        date: version.date ?? null,
+        totalElementsCount: version.totalElementsCount ?? version.elements ?? null,
+        status: version.status || 'completed',
+        completedAt: version.completedAt ?? null,
+        elements: version.elements ?? version.totalElementsCount ?? 0,
+        fields: version.fields ?? 0,
+        geometryElements: version.geometryElements ?? 0,
+        synced: Boolean(set && set.source === 'bimcontour'),
+      };
+    });
+    const latest = versions[0] || null;
+    const latestSet = latest ? setMap.get(latest.id) : null;
+    return {
+      id: model.id,
+      name: model.name,
+      externalModelId: model.externalModelId ?? null,
+      versionsCount: versions.length,
+      versions,
+      latest,
+      synced: latestSet && latestSet.source === 'bimcontour' ? {
+        setId: latestSet.set_id,
+        elements: latestSet.elements,
+        syncedAt: latestSet.synced_at,
+        fields: latestSet.fields,
+        source: 'bimcontour',
+      } : null,
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Status payload
 // ---------------------------------------------------------------------------
@@ -138,12 +181,14 @@ async function statusPayload({ forceDwh = false } = {}) {
   const stats = db.dbStats();
   const activeSource = db.metaGet('active_source', 'tangl');
   const dwhInfo = await dwh.checkAvailability({ force: forceDwh });
+  const bimcontourInfo = await bimcontour.checkAvailability();
   const raw = rawStats();
   return {
     app: { name: APP.name, version: APP.version, port: PORT },
     token,
     sources: {
       tangl: { available: token.valid, ...(token.valid ? {} : { reason: token.error?.message || 'токен недоступен' }) },
+      bimcontour: bimcontourInfo,
       dwh: {
         available: dwhInfo.available,
         reason: dwhInfo.reason,
@@ -279,10 +324,12 @@ export async function registerRoutes(app) {
 
   app.get('/api/sources/active', async () => {
     const dwhInfo = await dwh.checkAvailability();
+    const bimcontourInfo = await bimcontour.checkAvailability();
     return {
       activeSource: db.metaGet('active_source', 'tangl'),
       sources: {
         tangl: { available: getTokenInfo().valid },
+        bimcontour: bimcontourInfo,
         dwh: { available: dwhInfo.available, reason: dwhInfo.reason, checkedAt: dwhInfo.checkedAt },
       },
     };
@@ -290,7 +337,18 @@ export async function registerRoutes(app) {
 
   app.put('/api/sources/active', async (req) => {
     const source = String(req.body?.source || '').trim();
-    if (!['tangl', 'dwh'].includes(source)) throw badRequest('bad_source', 'source должен быть "tangl" или "dwh"');
+    if (!['tangl', 'dwh', 'bimcontour'].includes(source)) {
+      throw badRequest('bad_source', 'source должен быть "tangl", "bimcontour" или "dwh"');
+    }
+    if (source === 'bimcontour') {
+      const info = await bimcontour.checkAvailability();
+      if (!info.available) {
+        throw new ApiError(409, 'bimcontour_unavailable', 'BimContour Storage недоступен: ' + info.reason, {
+          reason: info.reason,
+          url: 'BIMCONTOUR_STORAGE_URL',
+        });
+      }
+    }
     if (source === 'dwh') {
       const info = await dwh.checkAvailability();
       if (!info.available) {
@@ -321,6 +379,43 @@ export async function registerRoutes(app) {
     const dir = sortKey ? (dirRaw || 'asc') : null;
     const hasCache = db.dbStats().models > 0;
     const activeSource = db.metaGet('active_source', 'tangl');
+
+    // BimContour source: каталог отдельного сервиса BimContour Storage.
+    if (activeSource === 'bimcontour') {
+      let catalog;
+      try {
+        catalog = await bimcontour.fetchCatalog({ search });
+      } catch (e) {
+        throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен', e.extra || null);
+      }
+      const setMap = setsByVersionMap();
+      const mapped = mapNativeCatalog(catalog, setMap);
+      if (sortKey) {
+        sortModels(mapped, sortKey, dir, (m) => {
+          switch (sortKey) {
+            case 'name': return m.name || '';
+            case 'versions': return m.versionsCount || 0;
+            case 'date': return m.latest?.date || '';
+            case 'elements': return m.latest?.totalElementsCount ?? -1;
+            case 'synced': return m.synced ? 1 : 0;
+            default: return '';
+          }
+        }, (m) => m.name);
+      }
+      return {
+        updatedAt: catalog.updatedAt ?? null,
+        source: 'bimcontour',
+        sort: sortKey,
+        dir,
+        total: mapped.length,
+        page,
+        pageSize,
+        items: mapped.slice((page - 1) * pageSize, page * pageSize).map((model) => ({
+          ...model,
+          versions: allVersions ? model.versions : (model.latest ? [model.latest] : []),
+        })),
+      };
+    }
 
     // Optional DWH source: same response shape when an external adapter is configured.
     if (activeSource === 'dwh') {
@@ -423,6 +518,32 @@ export async function registerRoutes(app) {
   });
 
   app.get('/api/models/:modelId/versions', async (req) => {
+    if (bimcontour.isNativeModelId(req.params.modelId)) {
+      const setMap = setsByVersionMap();
+      try {
+        const versions = await bimcontour.listVersions(req.params.modelId);
+        const model = (await bimcontour.fetchCatalog()).items.find((item) => item.id === req.params.modelId);
+        return {
+          modelId: req.params.modelId,
+          modelName: model?.name ?? null,
+          items: versions.map((v) => ({
+            id: v.id,
+            versionIndex: v.versionIndex ?? null,
+            date: v.date ?? null,
+            totalElementsCount: v.totalElementsCount ?? v.elements ?? null,
+            status: v.status || 'completed',
+            elements: v.elements ?? v.totalElementsCount ?? 0,
+            geometryElements: v.geometryElements ?? 0,
+            synced: Boolean(setMap.get(v.id) && setMap.get(v.id).source === 'bimcontour'),
+          })),
+        };
+      } catch (e) {
+        if (e instanceof bimcontour.BimContourStorageError && e.extra?.status === 404) {
+          throw notFound('model_not_found', `Модель не найдена: ${req.params.modelId}`);
+        }
+        throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен');
+      }
+    }
     const model = db.getModel(req.params.modelId);
     if (!model) throw notFound('model_not_found', `Модель не найдена: ${req.params.modelId}`);
     const setMap = setsByVersionMap();
@@ -441,6 +562,17 @@ export async function registerRoutes(app) {
   app.get('/api/columns', async (req) => {
     const versionId = String(req.query?.modelVersionId || '').trim();
     if (!versionId) throw badRequest('bad_request', 'modelVersionId обязателен');
+    if (bimcontour.isNativeVersionId(versionId)) {
+      try {
+        const items = await bimcontour.columns(versionId);
+        return buildColumnsPayload(versionId, items);
+      } catch (e) {
+        if (e instanceof bimcontour.BimContourStorageError && e.extra?.status === 404) {
+          throw notFound('version_not_found', `Версия не найдена: ${versionId}`);
+        }
+        throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен');
+      }
+    }
     const refresh = String(req.query?.refresh || '0') === '1';
     if (refresh) clearColumnCache(versionId);
     const items = await getColumnNames(versionId, { force: refresh });
@@ -1193,7 +1325,29 @@ export async function registerRoutes(app) {
   });
 
   // ---- viewer ------------------------------------------------------------
+  // BimContour Viewer: геометрия из BimContour Storage (меши или габаритные боксы,
+  // метры). BI проксирует её, чтобы фронтенд ходил только на свой :8790.
+  app.get('/api/viewer/bimcontour/geometry', async (req) => {
+    const versionId = String(req.query?.versionId || '').trim();
+    if (!versionId) throw badRequest('bad_request', 'versionId обязателен');
+    try {
+      return await bimcontour.getGeometry(versionId, {
+        offset: req.query?.offset,
+        limit: req.query?.limit,
+      });
+    } catch (e) {
+      if (e instanceof bimcontour.BimContourStorageError && e.extra?.status === 404) {
+        throw notFound('version_not_found', `Версия BimContour не найдена: ${versionId}`);
+      }
+      throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен');
+    }
+  });
+
   app.get('/api/viewer/session', async (req) => {
+    const requestedVersionId = String(req.query?.versionId || '').trim();
+    if (bimcontour.isNativeVersionId(requestedVersionId)) {
+      throw conflict('viewer_unsupported', 'Модель BimContour открывается во встроенном BimContour Viewer, а не в Tangl Viewer');
+    }
     const token = getTokenInfo();
     if (!token.valid) throw new ApiError(503, 'token_invalid', token.error?.message || 'Токен Tangl недоступен');
     const versionId = String(req.query?.versionId || '').trim();

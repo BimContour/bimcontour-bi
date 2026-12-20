@@ -1,7 +1,9 @@
 # BimContour BI
 
-Открытый локальный BIM-сервис: загружает данные моделей из **Tangl Cloud** в SQLite, считает объёмы
-по позициям отчёта и показывает их в матрице с двусторонней связью с 3D-вьюером.
+Открытый локальный BIM-сервис: загружает данные моделей из **Tangl Cloud** и **BimContour Storage**
+в SQLite, считает объёмы по позициям отчёта и показывает их в матрице с двусторонней связью с
+3D-вьюером. BimContour — второй, полностью открытый источник данных: модель выгружается из Revit
+плагином BimContour Exporter в локальное хранилище BimContour Storage.
 Проект развивает команда [BimContour](https://bimcontour.ru); исходная закрытая история и данные
 реальных объектов в публичную версию не переносились.
 
@@ -25,6 +27,13 @@
   помещений» и «ТЭП»; загрузка Revit CSV и экспликации Excel в настройках отчёта.
 - **Tangl Viewer** — несколько моделей в одной сцене, выделение области, изоляция, сечения,
   настройки графики и свойства элемента; выбор синхронизируется с таблицами и наоборот.
+- **BimContour — второй источник данных** — переключатель источника в шапке; каталог моделей и
+  версий, конструктор полей и синхронизация читают данные из отдельного сервиса
+  [BimContour Storage](https://github.com/BimContour/bimcontour-storage). Для моделей BimContour
+  работает **BimContour Viewer** ([отдельный открытый репозиторий](https://github.com/BimContour/bimcontour-viewer)):
+  меши или габаритные боксы из выгрузки, выделение элемента синхронизировано с матрицей и
+  «Элементами статьи». В смешанном отчёте 3D-сцена Tangl показывает модели Tangl, а BimContour
+  доступен в таблицах.
 - **Локальное хранение** — SQLite, дочётные снимки и версии, кэш клиента в браузере. Сервис не
   содержит телеметрии и работает на `http://localhost:8790`.
 
@@ -42,6 +51,28 @@ make open       # открыть в браузере
 Без API интерфейс автоматически показывает встроенный нейтральный демо-набор. Для работы с Tangl
 нужен токен из Revit-плагина Tangl (`%APPDATA%\Tangl\Revit\TanglExportRevit.cfg` или `TANGL_CFG_PATH`);
 токен в репозитории не хранится.
+
+### Второй источник — BimContour
+
+Три отдельных открытых репозитория экосистемы:
+
+| Компонент | Репозиторий | Роль |
+|---|---|---|
+| Выгрузка из Revit | [bimcontour-exporter](https://github.com/BimContour/bimcontour-exporter) | Самостоятельный плагин Revit 2022–2027: элементы, параметры, материалы, геометрия |
+| Хранилище и API | [bimcontour-storage](https://github.com/BimContour/bimcontour-storage) | Локальный сервис на `http://127.0.0.1:8788`: приём выгрузок, версии, каталог, строки, геометрия |
+| 3D-просмотр | [bimcontour-viewer](https://github.com/BimContour/bimcontour-viewer) | Vue 3 + Three.js: меши/боксы, выделение по ElNum; встроен в BI для моделей BimContour |
+
+Порядок запуска:
+
+1. Запустите BimContour Storage: `npm install` и `npm start` в репозитории `bimcontour-storage`
+   (по умолчанию порт `8788`). Адрес BI задаёт переменной `BIMCONTOUR_STORAGE_URL`.
+2. Установите BimContour Exporter в Revit, откройте модель и выгрузите её кнопкой на вкладке
+   **BimContour BI**.
+3. В шапке BI переключите источник на **BimContour** → «Обновить данные» → модель появится в
+   «Моделях». Нажмите «Синхр.», затем добавьте модель в отчёт. 3D откроется в BimContour Viewer.
+
+Без запущенного хранилища источник BimContour показан недоступным, а Tangl Cloud и демо-режим
+продолжают работать как раньше. Токен Tangl для BimContour не нужен.
 
 ```powershell
 make status
@@ -62,14 +93,16 @@ make sync MODELS="Ваша_модель_1 Ваша_модель_2"
 
 ## Конфигурация
 
-`PORT`, `HOST`, `BIMCONTOUR_DATA_DIR`, `TANGL_CFG_PATH`, `BIMCONTOUR_TANGL_COMPANY_ID`,
+`PORT`, `HOST`, `BIMCONTOUR_DATA_DIR`, `BIMCONTOUR_STORAGE_URL`, `TANGL_CFG_PATH`, `BIMCONTOUR_TANGL_COMPANY_ID`,
 `BIMCONTOUR_BI_DOVNOS_URL`, `BIMCONTOUR_BI_REVIT_ROOMS_DIR`, `BIMCONTOUR_BI_PRODUCT_EXPLICATION`.
 Значения по умолчанию безопасны для локального запуска; данные пишутся в `data/` (каталог в
-`.gitignore`). В публичной сборке внешний DWH-адаптер отключён; используется Tangl Cloud.
+`.gitignore`). В публичной сборке внешний DWH-адаптер отключён; используются Tangl Cloud и BimContour Storage.
+Хранилище BimContour работает отдельным процессом и имеет собственную БД — в `data/` BI попадают
+только материализованные снимки `sync_sets` для отчётов.
 
 ## Стек и лицензия
 
-Node.js 24 · Fastify 5 · better-sqlite3 · Vue 3 · Vite 7 · Tangl Viewer · Three.js.
+Node.js 24 · Fastify 5 · better-sqlite3 · Vue 3 · Vite 7 · Tangl Viewer · BimContour Viewer · Three.js.
 Код распространяется по лицензии [MIT](LICENSE). Участие регулируется
 [Кодексом поведения](CODE_OF_CONDUCT.md); уязвимости принимаются через приватный канал из
 [SECURITY.md](SECURITY.md).

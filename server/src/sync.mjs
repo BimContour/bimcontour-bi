@@ -7,6 +7,7 @@ import { fetchTable } from './tangl.mjs';
 import { getColumnNames } from './catalog.mjs';
 import * as db from './db.mjs';
 import * as dwh from './sources/dwh.mjs';
+import * as bimcontour from './sources/bimcontour.mjs';
 import { loadSeedMeta, computeFieldUnion } from './seeds.mjs';
 import { toNumber, toText } from './matcher.mjs';
 import { allPositionsFieldUnion } from './positions.mjs';
@@ -246,6 +247,62 @@ async function resolveDwhItems(body) {
   return resolved;
 }
 
+/**
+ * Resolve sync items against BimContour Storage. Модели и версии читаются из
+ * каталога хранилища; версия по умолчанию — последняя завершённая.
+ */
+async function resolveBimcontourItems(body) {
+  const itemsIn = Array.isArray(body?.items) ? body.items : [];
+  if (!itemsIn.length) throw badRequest('bad_request', 'Поле items обязательно: [{ modelId | name, versionId? }]');
+  let catalog;
+  try {
+    catalog = await bimcontour.fetchCatalog();
+  } catch (error) {
+    if (error instanceof bimcontour.BimContourStorageError) {
+      throw new ApiError(503, 'bimcontour_unavailable', error.message, error.extra || null);
+    }
+    throw error;
+  }
+  const resolved = [];
+  for (const it of itemsIn) {
+    let model = null;
+    if (it.modelId) model = catalog.items.find((m) => m.id === it.modelId) || null;
+    if (!model && it.name) {
+      const wanted = String(it.name).trim().toLocaleLowerCase('ru');
+      model = catalog.items.find((m) => String(m.name || '').toLocaleLowerCase('ru') === wanted) || null;
+    }
+    if (!model) {
+      const label = it.modelId || (it.name ? String(it.name).trim() : '—');
+      throw notFound(
+        'model_not_found',
+        `Модель BimContour не найдена: ${label}. Выгрузите её из Revit-плагина BimContour Exporter и повторите.`,
+      );
+    }
+    const versions = Array.isArray(model.versions) ? model.versions : [];
+    let version = null;
+    if (it.versionId) {
+      version = versions.find((v) => v.id === it.versionId) || null;
+      if (!version) {
+        const other = catalog.items.some((m) => m.id !== model.id && (m.versions || []).some((v) => v.id === it.versionId));
+        if (other) throw badRequest('version_model_mismatch', `Версия ${it.versionId} не принадлежит модели ${model.name}`);
+        throw notFound('version_not_found', `Версия BimContour не найдена: ${it.versionId}`);
+      }
+    } else {
+      version = versions[0] || null;
+      if (!version) throw notFound('version_not_found', `У модели BimContour ${model.name} нет завершённых версий`);
+    }
+    resolved.push({
+      modelId: model.id,
+      modelName: model.name,
+      versionId: version.id,
+      versionIndex: version.versionIndex ?? null,
+      date: version.date ?? null,
+      totalElementsCount: version.elements ?? version.totalElementsCount ?? null,
+    });
+  }
+  return resolved;
+}
+
 /** Start an async sync job. Returns the job (already registered). */
 export async function startSync(body) {
   if (activeJobId) {
@@ -254,8 +311,14 @@ export async function startSync(body) {
       throw conflict('sync_in_progress', `Уже выполняется синхронизация ${activeJobId}`, { jobId: activeJobId });
     }
   }
-  const source = body?.source === 'dwh' ? 'dwh' : 'tangl';
-  const items = source === 'dwh' ? await resolveDwhItems(body) : resolveSyncItems(body);
+  const source = body?.source ? String(body.source) : db.metaGet('active_source', 'tangl');
+  if (!['tangl', 'dwh', 'bimcontour'].includes(source)) {
+    throw badRequest('bad_source', 'source должен быть "tangl", "bimcontour" или "dwh"');
+  }
+  let items;
+  if (source === 'dwh') items = await resolveDwhItems(body);
+  else if (source === 'bimcontour') items = await resolveBimcontourItems(body);
+  else items = resolveSyncItems(body);
   const job = createSyncJob(items);
   const options = {
     force: Boolean(body?.options?.force),
@@ -368,10 +431,15 @@ async function syncItem(job, item, idx, options) {
   try {
     const availableNames = options.source === 'dwh'
       ? await dwh.columns(versionId)
-      : await getColumnNames(versionId);
+      : options.source === 'bimcontour'
+        ? await bimcontour.columns(versionId)
+        : await getColumnNames(versionId);
     const available = new Set(availableNames);
     const absent = fields.filter((f) => !available.has(f));
-    if (absent.length) job.addLog('warn', `${options.source === 'dwh' ? 'В DWH-таблице' : 'В каталоге версии'} нет полей (${absent.length}), запрашиваем всё равно: ${absent.join('; ')}`);
+    const catalogLabel = options.source === 'dwh'
+      ? 'В DWH-таблице'
+      : options.source === 'bimcontour' ? 'В выгрузке BimContour' : 'В каталоге версии';
+    if (absent.length) job.addLog('warn', `${catalogLabel} нет полей (${absent.length}), запрашиваем всё равно: ${absent.join('; ')}`);
   } catch (e) {
     job.addLog('warn', `каталог полей недоступен (${e.message}) — проверка пропущена`);
   }
@@ -389,7 +457,7 @@ async function syncItem(job, item, idx, options) {
   job.setProgress(done, totalWeight, `${item.modelName}: поля подготовлены (${fields.length}, ${batches.length} проход(ов))`);
 
   // ---- fetch ---------------------------------------------------------------
-  job.setStage('fetch', `${item.modelName}: загрузка getTable`);
+  job.setStage('fetch', `${item.modelName}: загрузка данных`);
   const rowsByGuid = new Map();
   const passStats = [];
   let duplicates = 0;
@@ -398,15 +466,18 @@ async function syncItem(job, item, idx, options) {
 
   for (let pass = 0; pass < batches.length; pass++) {
     const batch = batches[pass];
-    const passLabel = options.source === 'dwh' ? 'DWH SELECT' : 'getTable';
+    const passLabel = options.source === 'dwh' ? 'DWH SELECT' : options.source === 'bimcontour' ? 'BimContour' : 'getTable';
     job.setStage('fetch', `${item.modelName}: ${passLabel} ${batch.length} полей (${pass + 1}/${batches.length})`);
     job.addLog('info', `${passLabel} проход ${pass + 1}/${batches.length}: ${batch.length} полей`);
     const t0 = Date.now();
     const res = options.source === 'dwh'
       ? await dwh.fetchTable(versionId, item.modelName, batch)
-      : await fetchTable(versionId, batch, { retries: HTTP.retries });
+      : options.source === 'bimcontour'
+        ? await bimcontour.fetchTable(versionId, batch)
+        : await fetchTable(versionId, batch, { retries: HTTP.retries });
     const elapsed = Date.now() - t0;
-    saveRaw(versionId, `${options.source}-pass-${pass}.json`, res.rows);
+    // BimContour Storage уже хранит строки исходной версии — raw-копия не нужна.
+    if (options.source !== 'bimcontour') saveRaw(versionId, `${options.source}-pass-${pass}.json`, res.rows);
 
     const valid = [];
     for (const row of res.rows) {
@@ -417,7 +488,7 @@ async function syncItem(job, item, idx, options) {
     }
     const pending = detectPendingData(valid, batch);
     if (res.isReady === false || pending.pending) {
-      const sourceLabel = options.source === 'dwh' ? 'DWH' : 'Tangl';
+      const sourceLabel = options.source === 'dwh' ? 'DWH' : options.source === 'bimcontour' ? 'BimContour' : 'Tangl';
       job.addLog(
         'warn',
         `${item.modelName}: ${sourceLabel} вернул незавершённые данные «PENDING…» `
@@ -467,7 +538,7 @@ async function syncItem(job, item, idx, options) {
     const statLine = `проход ${pass + 1}: строк ${res.rows.length}, валидных ${valid.length}, ${(elapsed / 1000).toFixed(1)} c, попыток ${res.attempts}`;
     job.addLog(valid.length === firstPassValid || pass === 0 ? 'info' : 'warn', statLine);
     done += 1;
-    job.setProgress(done, totalWeight, `${item.modelName}: getTable ${pass + 1}/${batches.length} (${(elapsed / 1000).toFixed(1)} c)`);
+    job.setProgress(done, totalWeight, `${item.modelName}: ${passLabel} ${pass + 1}/${batches.length} (${(elapsed / 1000).toFixed(1)} c)`);
   }
 
   if (invalidRows) job.addLog('warn', `Отфильтровано «model data» строк: ${invalidRows} (пустой Guid или нечисловой ElNum)`);
