@@ -115,6 +115,21 @@ async function startFakeStorage(rows, fields) {
     if (req.method === 'GET' && url.pathname === `/api/versions/${versionId}/geometry`) {
       return json(200, geometry);
     }
+    if (req.method === 'GET' && url.pathname === `/api/versions/${versionId}/elements`) {
+      const guid = url.searchParams.get('guid');
+      const elNum = url.searchParams.get('elNum');
+      const row = rows.find((item) => (guid && item.Guid === guid) || (elNum !== null && String(item.ElNum) === elNum));
+      if (!row) return json(404, { error: { code: 'element_not_found', message: 'Элемент не найден' } });
+      const properties = {};
+      for (const [key, value] of Object.entries(row)) {
+        if (['Id', 'Guid', 'ElementGuid', 'ElNum', 'IsRef', 'Name', 'Type', 'Category'].includes(key)) continue;
+        if (value !== null && value !== undefined) properties[key] = value;
+      }
+      return json(200, {
+        versionId, modelId, guid: row.Guid, elNum: row.ElNum, revitId: row.Id,
+        name: row.Name, type: row.Type, category: row.Category, properties,
+      });
+    }
     return json(404, { error: { code: 'not_found', message: `stub: ${req.method} ${url.pathname}` } });
   });
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
@@ -323,6 +338,15 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(geometry.body.total, 2);
   assert.equal(geometry.body.items[0].positions.length, 9);
   assert.deepEqual(geometry.body.items[1].bounds, { min: [0, 0, 0], max: [0.4, 0.4, 3] });
+  const element = await call(`/viewer/bimcontour/element?versionId=${storage.versionId}&elNum=1`);
+  assert.equal(element.status, 200);
+  assert.equal(element.body.guid, rows[0].Guid);
+  assert.equal(element.body.name, 'Демо-плита 1');
+  assert.equal(element.body.category, 'Перекрытия');
+  assert.equal(element.body.properties['Pars.Объем'], '12.5');
+  assert.equal(element.body.properties['Guid'], undefined);
+  const missingElement = await call(`/viewer/bimcontour/element?versionId=${storage.versionId}&elNum=999`);
+  assert.equal(missingElement.status, 404);
   const session = await call(`/viewer/session?versionId=${storage.versionId}`);
   assert.equal(session.status, 409);
   assert.equal(session.body.error.code, 'viewer_unsupported');

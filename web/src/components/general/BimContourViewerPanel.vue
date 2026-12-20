@@ -13,6 +13,7 @@ import { fmtInt, fmtModelsCount, shortModelName } from '@/utils/format'
 import BimContourViewer from '@/components/bimcontour-viewer/BimContourViewer.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
+import BimContourElementProperties from '@/components/general/BimContourElementProperties.vue'
 
 /*
  * 3D-просмотр второго источника данных. Геометрия (меши или габаритные боксы)
@@ -94,7 +95,7 @@ async function loadGeometry() {
       let total = null
       let guard = 0
       do {
-        const page = await api.bimcontourGeometry({ versionId: model.versionId, offset, limit: 2000 })
+        const page = await api.bimcontourGeometry({ versionId: model.versionId, offset, limit: 5000 })
         if (seq !== loadSeq) return
         const pageItems = Array.isArray(page?.items) ? page.items : []
         total = Number(page?.total) || 0
@@ -239,52 +240,59 @@ function goModels() {
       <span v-if="loadedTriangles" class="muted">· треугольников: {{ fmtInt(loadedTriangles) }}</span>
     </div>
 
-    <div class="bcv-card__stage">
-      <EmptyState
-        v-if="loading && !geometryItems.length"
-        icon="cube"
-        compact
-        title="Загрузка 3D-модели BimContour…"
-        text="Читаю геометрию версии из BimContour Storage."
-      />
-      <EmptyState
-        v-else-if="error"
-        icon="warning"
-        compact
-        title="Не удалось загрузить геометрию BimContour"
-        :text="error"
-        action-label="Повторить"
-        @action="loadGeometry"
-      />
-      <EmptyState
-        v-else-if="!nativeModels.length"
-        icon="layers"
-        compact
-        title="Модели BimContour не загружены"
-        text="Выберите модель на странице «Модели» и синхронизируйте её — после этого геометрия появится в 3D."
-        action-label="Перейти к «Моделям»"
-        @action="goModels"
-      />
-      <EmptyState
-        v-else-if="!visibleItems.length && !loading"
-        icon="cube"
-        compact
-        :title="emptyReason.title"
-        :text="emptyReason.text"
-      />
-      <div v-else class="bcv-card__mount">
-        <BimContourViewer
-          ref="viewerRef"
-          :items="visibleItems"
-          :selection="selection"
-          @select="onSelect"
-          @ready="onReady"
+    <div class="bcv-card__body">
+      <div class="bcv-card__stage">
+        <EmptyState
+          v-if="loading && !geometryItems.length"
+          icon="cube"
+          compact
+          title="Загрузка 3D-модели BimContour…"
+          text="Читаю геометрию версии из BimContour Storage."
         />
-        <div v-if="loading" class="bcv-card__overlay">
-          <span class="pbi-spinner" />
-          <span>Догрузка геометрии… {{ nativeModels.map((model) => shortModelName(model.modelName)).join(', ') }}</span>
+        <EmptyState
+          v-else-if="error"
+          icon="warning"
+          compact
+          title="Не удалось загрузить геометрию BimContour"
+          :text="error"
+          action-label="Повторить"
+          @action="loadGeometry"
+        />
+        <EmptyState
+          v-else-if="!nativeModels.length"
+          icon="layers"
+          compact
+          title="Модели BimContour не загружены"
+          text="Выберите модель на странице «Модели» и синхронизируйте её — после этого геометрия появится в 3D."
+          action-label="Перейти к «Моделям»"
+          @action="goModels"
+        />
+        <EmptyState
+          v-else-if="!visibleItems.length && !loading"
+          icon="cube"
+          compact
+          :title="emptyReason.title"
+          :text="emptyReason.text"
+        />
+        <div v-else class="bcv-card__mount">
+          <BimContourViewer
+            ref="viewerRef"
+            :items="visibleItems"
+            :selection="selection"
+            @select="onSelect"
+            @ready="onReady"
+          />
+          <div v-if="loading" class="bcv-card__overlay">
+            <span class="pbi-spinner" />
+            <span>Догрузка геометрии… {{ nativeModels.map((model) => shortModelName(model.modelName)).join(', ') }}</span>
+          </div>
         </div>
       </div>
+      <BimContourElementProperties
+        class="bcv-card__props"
+        :selection="selection"
+        :fallback-version-id="nativeModels[0]?.versionId || ''"
+      />
     </div>
   </section>
 </template>
@@ -326,9 +334,21 @@ function goModels() {
 .bcv-card__stage {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 440px;
   overflow: hidden;
   background: #f5f4f2;
+}
+
+.bcv-card__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.bcv-card__props {
+  width: 350px;
+  flex: none;
 }
 
 .bcv-card__mount {

@@ -2122,6 +2122,7 @@ export const mockApi = {
     }), 20),
 
   bimcontourGeometry: () => respond(() => ({ versionId: '', total: 0, offset: 0, limit: 0, items: [] }), 20),
+  bimcontourElement: () => respond(() => { throw new ApiError({ code: 'element_not_found', message: 'Демо-режим: свойства BimContour недоступны', status: 404 }) }, 20),
 
   viewerSession: (versionId) =>
     respond(() => {

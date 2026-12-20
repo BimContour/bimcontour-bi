@@ -9,6 +9,7 @@ import SourceSwitch from './SourceSwitch.vue'
 import TokenChip from './TokenChip.vue'
 
 const inReports = computed(() => appState.page === 'reports' || appState.page === 'report')
+const inModels = computed(() => appState.page === 'models' || appState.page === 'model-view')
 const reportName = computed(() =>
   appState.report?.name || (appState.reportId ? `Отчёт #${appState.reportId}` : ''),
 )
@@ -127,8 +128,8 @@ function goModels() {
       <button
         type="button"
         class="app-nav__tab"
-        :class="{ 'is-active': appState.page === 'models' }"
-        :aria-current="appState.page === 'models' ? 'page' : undefined"
+        :class="{ 'is-active': inModels }"
+        :aria-current="inModels ? 'page' : undefined"
         @click="goModels"
       >
         Модели
