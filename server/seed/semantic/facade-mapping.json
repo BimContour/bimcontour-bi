@@ -1,0 +1,14 @@
+{
+  "source": "BimContour BI neutral demo reference",
+  "columns": [
+    "KEY_FASADE",
+    "№",
+    "№№",
+    "№№№",
+    "Уровень 1_ФАСАД",
+    "Уровень 2_ФАСАД",
+    "Уровень 3_ФАСАД",
+    "Количество"
+  ],
+  "rows": []
+}

@@ -1,0 +1,1083 @@
+<script setup>
+/**
+ * SVG-план этажа для листов «Двери» и «Помещения».
+ * Данные — GET /api/reports/:id/pages/:page/plan?building=&floor=.
+ * Рисует помещения (цвет назначения, полупрозрачно), двери (цвет типа двери),
+ * стены/окна/колонны — приглушённо; селекторы корпуса/этажа, легенда,
+ * предупреждения/пусто/ошибка. Клик по помещению/двери эмитит `select` (или null по пустому месту).
+ * Колесо мыши / кнопки меняют масштаб, левая кнопка мыши перемещает увеличенный план.
+ */
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+
+import { api } from '@/api'
+import { appState } from '@/stores/app'
+import { getCachedReport, putCachedReport } from '@/utils/reportCache'
+import {
+  floorLabel,
+  normalizeFloor,
+  planItemInfo,
+  planItemKey,
+} from '@/components/semantic/planUtils'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Icon from '@/components/common/Icon.vue'
+
+const props = defineProps({
+  reportId: { type: [Number, String], default: null },
+  page: { type: String, required: true },
+  setIds: { type: String, default: '' },
+  buildings: { type: Array, default: () => [] },
+  /** [{ building, floor, label? }] — этажи для селектора (из ответа страницы). */
+  floors: { type: Array, default: () => [] },
+  building: { type: String, default: '' },
+  floor: { type: String, default: '' },
+  /** Запасная легенда назначений (page.legend), если в плане legend пуст. */
+  legend: { type: Array, default: () => [] },
+  /** Ключ выбранного элемента плана (planItemKey) для подсветки. */
+  selectedKey: { type: String, default: '' },
+  title: { type: String, default: 'План этажа' },
+  /** Категории, по которым можно кликать. */
+  selectableCategories: { type: Array, default: () => ['Помещение', 'Дверь'] },
+})
+
+const emit = defineEmits(['update:building', 'update:floor', 'select'])
+
+const ROOM_DEFAULT_FILL = '#D9D9D9'
+const DOOR_DEFAULT_FILL = '#b3b0ad'
+
+const plan = ref(null)
+const loading = ref(false)
+const error = ref('')
+const hoveredKey = ref('')
+const loadSeq = ref(0)
+
+/* ---------------------------------------------------------------- */
+/* масштаб плана                                                     */
+/* ---------------------------------------------------------------- */
+const viewportEl = ref(null)
+/** Уровни масштаба: 100% — план вписан в блок; дальше — увеличение с прокруткой. */
+const ZOOM_LEVELS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6]
+const zoomIndex = ref(0)
+const zoom = computed(() => ZOOM_LEVELS[zoomIndex.value] || 1)
+const zoomPercent = computed(() => Math.round(zoom.value * 100))
+const canZoomIn = computed(() => zoomIndex.value < ZOOM_LEVELS.length - 1)
+const canZoomOut = computed(() => zoomIndex.value > 0)
+const canvasStyle = computed(() => ({
+  width: `${zoom.value * 100}%`,
+  height: `${zoom.value * 100}%`,
+}))
+
+/* ---------------------------------------------------------------- */
+/* перемещение по увеличенному плану левой кнопкой мыши              */
+/* ---------------------------------------------------------------- */
+const panning = ref(false)
+let panPointerId = null
+let panStartX = 0
+let panStartY = 0
+let panStartScrollLeft = 0
+let panStartScrollTop = 0
+let panMoved = false
+let suppressClickUntil = 0
+let previousBodyCursor = ''
+let previousBodyUserSelect = ''
+
+const requestKey = computed(() =>
+  [
+    props.reportId ?? '',
+    props.page || '',
+    props.setIds || '',
+    String(props.building || ''),
+    normalizeFloor(props.floor),
+    // dataVersion меняется при обновлении Revit CSV/отчёта — план перечитывается,
+    // при неизменной версии F5 берёт план из IndexedDB (см. loadPlan).
+    appState.reportDataVersion || '',
+  ].join('\u0001'),
+)
+
+const buildingOptions = computed(() => {
+  const list = Array.isArray(props.buildings) && props.buildings.length
+    ? props.buildings.slice()
+    : [...new Set((props.floors || []).map((item) => item?.building).filter(Boolean))]
+  const current = String(props.building || '')
+  if (current && !list.includes(current)) list.unshift(current)
+  return list
+})
+
+const floorOptions = computed(() => {
+  const currentBuilding = String(props.building || '')
+  const current = normalizeFloor(props.floor)
+  const options = (props.floors || [])
+    .filter((item) => item && String(item.building || '') === currentBuilding)
+    .map((item) => ({
+      value: normalizeFloor(item.floor),
+      label: item.label ? String(item.label) : floorLabel(item.floor),
+    }))
+  if (current && !options.some((item) => item.value === current)) {
+    options.unshift({ value: current, label: floorLabel(current) })
+  }
+  return options
+})
+
+function onBuildingChange(event) {
+  const next = String(event.target.value || '')
+  const firstFloor = (props.floors || []).find((item) => item && String(item.building || '') === next)
+  emit('update:building', next)
+  emit('update:floor', firstFloor ? normalizeFloor(firstFloor.floor) : '')
+}
+
+function onFloorChange(event) {
+  emit('update:floor', normalizeFloor(event.target.value))
+}
+
+async function loadPlan() {
+  const seq = ++loadSeq.value
+  const reportId = props.reportId
+  const page = props.page
+  const building = String(props.building || '')
+  const floor = normalizeFloor(props.floor)
+  // Новый корпус/этаж — показываем план целиком (масштаб и прокрутка сбрасываются).
+  stopPan()
+  zoomIndex.value = 0
+  nextTick(() => {
+    if (viewportEl.value) {
+      viewportEl.value.scrollLeft = 0
+      viewportEl.value.scrollTop = 0
+    }
+  })
+  if (!reportId || !page || !building || !floor) {
+    plan.value = null
+    loading.value = false
+    error.value = ''
+    hoveredKey.value = ''
+    return
+  }
+  const dataVersion = appState.reportDataVersion || ''
+  const cacheKey = `plan:${reportId}:${page}:${building}:${floor}`
+  /* Клиентский кэш плана: версия данных включает подпись Revit CSV, поэтому
+     обновлённая выгрузка/пересчёт отчёта дают промах, а F5 — попадание. */
+  if (dataVersion) {
+    const cached = await getCachedReport(cacheKey, dataVersion)
+    if (seq !== loadSeq.value) return
+    if (cached && (appState.reportDataVersion || '') === dataVersion) {
+      plan.value = cached
+      loading.value = false
+      error.value = ''
+      hoveredKey.value = ''
+      return
+    }
+  }
+  if (seq !== loadSeq.value) return
+  loading.value = true
+  error.value = ''
+  plan.value = null
+  hoveredKey.value = ''
+  try {
+    const result = await api.reportPlan({
+      reportId,
+      page,
+      setIds: props.setIds || undefined,
+      building,
+      floor,
+    })
+    if (seq !== loadSeq.value) return
+    plan.value = result && typeof result === 'object' ? result : null
+    /* В кэш пишем исходный ответ, а не reactive-прокси plan.value: IndexedDB
+       не умеет structured clone прокси (DataCloneError). */
+    if (dataVersion && plan.value && (appState.reportDataVersion || '') === dataVersion) {
+      putCachedReport(cacheKey, dataVersion, result)
+    }
+    nextTick(() => {
+      if (viewportEl.value) {
+        viewportEl.value.scrollLeft = 0
+        viewportEl.value.scrollTop = 0
+      }
+    })
+  } catch (err) {
+    if (seq !== loadSeq.value) return
+    plan.value = null
+    error.value = err?.message || 'Не удалось загрузить план'
+  } finally {
+    if (seq === loadSeq.value) loading.value = false
+  }
+}
+
+watch(requestKey, loadPlan, { immediate: true })
+
+/* ---------------------------------------------------------------- */
+/* геометрия и слои                                                  */
+/* ---------------------------------------------------------------- */
+const rawItems = computed(() =>
+  (Array.isArray(plan.value?.items) ? plan.value.items : []).filter(
+    (item) => item && typeof item.path === 'string' && item.path.trim(),
+  ),
+)
+
+const decorated = computed(() => {
+  const selectable = new Set((props.selectableCategories || []).map((item) => String(item)))
+  return rawItems.value.map((item, index) => {
+    const matchKey = planItemKey(item)
+    const category = String(item.category || '')
+    return {
+      key: `${category || 'item'}:${index}:${matchKey}`,
+      matchKey,
+      raw: item,
+      interactive: Boolean(matchKey) && selectable.has(category),
+      title: planItemInfo(item) || String(item.label || category || ''),
+    }
+  })
+})
+
+const rooms = computed(() => decorated.value.filter((item) => item.raw.category === 'Помещение'))
+const doors = computed(() => decorated.value.filter((item) => item.raw.category === 'Дверь'))
+const walls = computed(() => decorated.value.filter((item) => item.raw.category === 'Стена'))
+const windows = computed(() => decorated.value.filter((item) => item.raw.category === 'Окно'))
+const columns = computed(() => decorated.value.filter((item) => item.raw.category === 'Колонна'))
+const others = computed(() =>
+  decorated.value.filter(
+    (item) => !['Помещение', 'Дверь', 'Стена', 'Окно', 'Колонна'].includes(String(item.raw.category || '')),
+  ),
+)
+const hasItems = computed(() => decorated.value.length > 0)
+
+const numericWidth = computed(() => {
+  const value = Number(plan.value?.width)
+  return Number.isFinite(value) && value > 0 ? value : 0
+})
+const numericHeight = computed(() => {
+  const value = Number(plan.value?.height)
+  return Number.isFinite(value) && value > 0 ? value : 0
+})
+
+/** Запасной расчёт габаритов по координатам путей, если width/height не пришли. */
+const bounds = computed(() => {
+  if (numericWidth.value > 0 && numericHeight.value > 0) {
+    return { width: numericWidth.value, height: numericHeight.value }
+  }
+  let maxX = 0
+  let maxY = 0
+  const numberRe = /-?\d+(?:\.\d+)?/g
+  for (const item of rawItems.value) {
+    const numbers = String(item.path).match(numberRe) || []
+    for (let i = 0; i + 1 < numbers.length; i += 2) {
+      const x = Number(numbers[i])
+      const y = Number(numbers[i + 1])
+      if (Number.isFinite(x) && x > maxX) maxX = x
+      if (Number.isFinite(y) && y > maxY) maxY = y
+    }
+  }
+  return { width: maxX || 1, height: maxY || 1 }
+})
+
+const viewBox = computed(() => {
+  const { width, height } = bounds.value
+  const pad = Math.max(10, Math.max(width, height) * 0.012)
+  return `${-pad} ${-pad} ${width + pad * 2} ${height + pad * 2}`
+})
+
+const svgLabel = computed(() => {
+  const parts = ['План этажа']
+  if (props.building) parts.push(String(props.building))
+  const floor = normalizeFloor(props.floor)
+  if (floor) parts.push(floorLabel(floor))
+  return parts.join(', ')
+})
+
+/* ---------------------------------------------------------------- */
+/* выбор / наведение                                                 */
+/* ---------------------------------------------------------------- */
+const selectedKeyNorm = computed(() => String(props.selectedKey || '').trim())
+
+function findItem(key) {
+  if (!key) return null
+  return decorated.value.find((item) => item.matchKey === key) || null
+}
+
+const selectedItem = computed(() => findItem(selectedKeyNorm.value))
+const hoveredItem = computed(() => findItem(hoveredKey.value))
+
+const infoEntry = computed(() => hoveredItem.value || selectedItem.value)
+const infoText = computed(() => (infoEntry.value ? planItemInfo(infoEntry.value.raw) : ''))
+const infoColor = computed(() => {
+  const item = infoEntry.value?.raw
+  if (!item) return 'transparent'
+  if (item.category === 'Помещение') return item.fill || ROOM_DEFAULT_FILL
+  if (item.category === 'Дверь') return item.fill || DOOR_DEFAULT_FILL
+  return item.fill || '#c8c6c4'
+})
+
+function isSelected(item) {
+  return Boolean(selectedKeyNorm.value) && item.matchKey === selectedKeyNorm.value
+}
+
+function onItemEnter(item) {
+  if (item.interactive) hoveredKey.value = item.matchKey
+}
+
+function onItemLeave(item) {
+  if (hoveredKey.value === item.matchKey) hoveredKey.value = ''
+}
+
+function onItemClick(item) {
+  if (!item?.interactive) return
+  emit('select', item.raw)
+}
+
+function onSvgClick(event) {
+  if (event.target === event.currentTarget) emit('select', null)
+}
+
+/**
+ * Если выделение пришло извне (например, клик по строке таблицы), а план увеличен
+ * и/или сдвинут, прокручиваем вьюпорт к выбранной комнате/двери. Когда элемент уже
+ * виден (в т.ч. после клика по самому плану), прокрутка не меняется.
+ */
+async function revealSelected() {
+  await nextTick()
+  const vp = viewportEl.value
+  if (!vp || !selectedKeyNorm.value) return
+  const element = vp.querySelector('.floor-plan__item--room.is-selected, .floor-plan__item--door.is-selected')
+  if (!element || typeof element.getBoundingClientRect !== 'function') return
+  const rect = element.getBoundingClientRect()
+  const view = vp.getBoundingClientRect()
+  if (!rect.width && !rect.height) return
+  const intersects = rect.right > view.left && rect.left < view.right
+    && rect.bottom > view.top && rect.top < view.bottom
+  if (intersects) return
+  const centerX = rect.left + rect.width / 2
+  const centerY = rect.top + rect.height / 2
+  vp.scrollLeft = Math.max(0, Math.round(vp.scrollLeft + centerX - (view.left + vp.clientWidth / 2)))
+  vp.scrollTop = Math.max(0, Math.round(vp.scrollTop + centerY - (view.top + vp.clientHeight / 2)))
+}
+
+// Выделение может прийти из таблицы (строка → комната) или из самого плана;
+// в обоих случаях новый выбранный элемент должен быть виден.
+watch([selectedKeyNorm, () => plan.value], () => {
+  if (selectedKeyNorm.value) revealSelected()
+})
+
+/* ---------------------------------------------------------------- */
+/* управление масштабом                                              */
+/* ---------------------------------------------------------------- */
+/**
+ * Меняет масштаб, сохраняя точку под курсором/центром видимой области на месте:
+ * после изменения размеров canvas прокрутка выставляется так, чтобы эта точка
+ * осталась там же. Так увеличение не «улетает» в левый верхний угол.
+ */
+function setZoomIndex(next, anchor = null) {
+  const index = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, next))
+  if (index === zoomIndex.value) return
+  const vp = viewportEl.value
+  if (!vp) {
+    zoomIndex.value = index
+    return
+  }
+  const rect = vp.getBoundingClientRect()
+  const viewportWidth = vp.clientWidth || 1
+  const viewportHeight = vp.clientHeight || 1
+  const anchorX = anchor ? anchor.x - rect.left : viewportWidth / 2
+  const anchorY = anchor ? anchor.y - rect.top : viewportHeight / 2
+  const relX = Math.max(0, Math.min(viewportWidth, anchorX))
+  const relY = Math.max(0, Math.min(viewportHeight, anchorY))
+  const beforeWidth = vp.scrollWidth || 1
+  const beforeHeight = vp.scrollHeight || 1
+  const ratioX = (vp.scrollLeft + relX) / beforeWidth
+  const ratioY = (vp.scrollTop + relY) / beforeHeight
+  zoomIndex.value = index
+  nextTick(() => {
+    const el = viewportEl.value
+    if (!el) return
+    const afterWidth = el.scrollWidth || 1
+    const afterHeight = el.scrollHeight || 1
+    el.scrollLeft = Math.max(0, Math.round(ratioX * afterWidth - relX))
+    el.scrollTop = Math.max(0, Math.round(ratioY * afterHeight - relY))
+  })
+}
+
+function zoomIn() {
+  setZoomIndex(zoomIndex.value + 1)
+}
+
+function zoomOut() {
+  setZoomIndex(zoomIndex.value - 1)
+}
+
+function resetZoom() {
+  setZoomIndex(0)
+}
+
+function onWheel(event) {
+  if (!hasItems.value) return
+  // Колесо мыши над планом меняет масштаб (точка под курсором остаётся на месте).
+  event.preventDefault()
+  if (panning.value || event.deltaY === 0) return
+  if (event.deltaY < 0) setZoomIndex(zoomIndex.value + 1, { x: event.clientX, y: event.clientY })
+  else setZoomIndex(zoomIndex.value - 1, { x: event.clientX, y: event.clientY })
+}
+
+/**
+ * Перемещение по увеличенному плану левой кнопкой мыши: тянем содержимое,
+ * меняя scrollLeft/scrollTop вьюпорта. До превышения порога 4 px это обычный
+ * клик (выбор помещения/двери), поэтому захват указателя и подавление click
+ * включаются только после начала реального перемещения.
+ */
+function onViewportPointerDown(event) {
+  if (!hasItems.value || event.button !== 0 || event.pointerType === 'touch') return
+  if (zoom.value <= 1 || panning.value) return
+  const vp = viewportEl.value
+  if (!vp) return
+  const rect = vp.getBoundingClientRect()
+  // Клик по полосам прокрутки не должен начинать панорамирование.
+  if (event.clientX - rect.left >= vp.clientWidth || event.clientY - rect.top >= vp.clientHeight) return
+  panning.value = true
+  panPointerId = event.pointerId
+  panStartX = event.clientX
+  panStartY = event.clientY
+  panStartScrollLeft = vp.scrollLeft
+  panStartScrollTop = vp.scrollTop
+  panMoved = false
+  window.addEventListener('pointermove', onPanMove)
+  window.addEventListener('pointerup', onPanEnd)
+  window.addEventListener('pointercancel', onPanEnd)
+}
+
+function onPanMove(event) {
+  if (!panning.value) return
+  if (panPointerId !== null && event.pointerId !== panPointerId) return
+  const vp = viewportEl.value
+  if (!vp) return
+  const dx = event.clientX - panStartX
+  const dy = event.clientY - panStartY
+  if (!panMoved) {
+    if (Math.abs(dx) + Math.abs(dy) < 4) return
+    panMoved = true
+    previousBodyCursor = document.body.style.cursor
+    previousBodyUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'grabbing'
+    document.body.style.userSelect = 'none'
+    try {
+      vp.setPointerCapture(event.pointerId)
+    } catch {
+      /* указатель мог уже уйти с элемента */
+    }
+  }
+  event.preventDefault()
+  vp.scrollLeft = panStartScrollLeft - dx
+  vp.scrollTop = panStartScrollTop - dy
+}
+
+function onPanEnd(event) {
+  if (!panning.value) return
+  if (event && panPointerId !== null && event.pointerId !== panPointerId) return
+  const moved = panMoved
+  stopPan()
+  // Сразу после протяжки браузер может прислать click по элементу под курсором —
+  // гасим его, чтобы панорамирование не меняло выделение.
+  if (moved) suppressClickUntil = performance.now() + 200
+}
+
+function stopPan() {
+  panning.value = false
+  panPointerId = null
+  panMoved = false
+  window.removeEventListener('pointermove', onPanMove)
+  window.removeEventListener('pointerup', onPanEnd)
+  window.removeEventListener('pointercancel', onPanEnd)
+  if (previousBodyCursor || previousBodyUserSelect) {
+    document.body.style.cursor = previousBodyCursor
+    document.body.style.userSelect = previousBodyUserSelect
+  }
+  previousBodyCursor = ''
+  previousBodyUserSelect = ''
+}
+
+function onViewportClickCapture(event) {
+  if (performance.now() < suppressClickUntil) {
+    suppressClickUntil = 0
+    event.stopPropagation()
+    event.preventDefault()
+  }
+}
+
+onBeforeUnmount(stopPan)
+
+/* ---------------------------------------------------------------- */
+/* легенда и предупреждения                                          */
+/* ---------------------------------------------------------------- */
+const planWarnings = computed(() => {
+  const list = plan.value?.warnings
+  return (Array.isArray(list) ? list : []).map((text) => String(text ?? '').trim()).filter(Boolean)
+})
+
+function legendLabel(entry) {
+  return String(entry?.purpose ?? entry?.label ?? entry?.room ?? entry?.type ?? '').trim()
+}
+
+function normalizeLegend(list) {
+  const result = []
+  const seen = new Set()
+  for (const entry of Array.isArray(list) ? list : []) {
+    const color = String(entry?.color ?? '').trim()
+    const label = legendLabel(entry)
+    if (!color || !label) continue
+    const key = `${color.toLowerCase()}|${label}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push({ color, label })
+  }
+  return result
+}
+
+const roomLegend = computed(() => {
+  const fromPlan = normalizeLegend(plan.value?.legend)
+  return fromPlan.length ? fromPlan : normalizeLegend(props.legend)
+})
+
+const doorLegend = computed(() => {
+  const result = []
+  const seen = new Set()
+  for (const item of doors.value) {
+    const color = String(item.raw.fill || '').trim()
+    const label = String(item.raw.doorType || item.raw.label || '').trim()
+    if (!color || !label) continue
+    const key = `${color.toLowerCase()}|${label}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push({ color, label })
+  }
+  return result.sort((a, b) => a.label.localeCompare(b.label, 'ru'))
+})
+
+const emptyTitle = computed(() => {
+  if (!props.building || !normalizeFloor(props.floor)) {
+    if (!buildingOptions.value.length || !floorOptions.value.length) return 'План недоступен'
+    return 'План не выбран'
+  }
+  if (planWarnings.value.length) return 'План недоступен'
+  return 'Нет геометрии этажа'
+})
+
+const emptyText = computed(() => {
+  if (!props.building || !normalizeFloor(props.floor)) {
+    if (!buildingOptions.value.length || !floorOptions.value.length) {
+      return 'Нет данных о корпусах и этажах для построения плана — подробности в предупреждениях выше.'
+    }
+    return 'Выберите корпус и этаж — план построится по выгрузке Revit.'
+  }
+  if (planWarnings.value.length) return planWarnings.value.join(' ')
+  return `Для корпуса «${props.building}» и этажа ${normalizeFloor(props.floor)} в выгрузке нет элементов плана.`
+})
+
+function retry() {
+  loadPlan()
+}
+</script>
+
+<template>
+  <section class="pbi-card floor-plan">
+    <header class="pbi-card__header floor-plan__header">
+      <Icon name="layers" :size="14" class="floor-plan__icon" />
+      <span class="pbi-card__title">{{ title }}</span>
+      <span class="pbi-card__spacer" />
+      <label class="floor-plan__selector">
+        <span class="floor-plan__selector-label">Корпус</span>
+        <select
+          class="pbi-select floor-plan__select"
+          :value="building"
+          :disabled="!buildingOptions.length"
+          aria-label="Корпус плана"
+          @change="onBuildingChange"
+        >
+          <option v-if="!buildingOptions.length" value="">—</option>
+          <option v-for="name in buildingOptions" :key="name" :value="name">{{ name }}</option>
+        </select>
+      </label>
+      <label class="floor-plan__selector">
+        <span class="floor-plan__selector-label">Этаж</span>
+        <select
+          class="pbi-select floor-plan__select"
+          :value="floor"
+          :disabled="!floorOptions.length"
+          aria-label="Этаж плана"
+          @change="onFloorChange"
+        >
+          <option v-if="!floorOptions.length" value="">—</option>
+          <option v-for="option in floorOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </label>
+    </header>
+
+    <div v-if="planWarnings.length" class="floor-plan__warnings" role="status">
+      <Icon name="warning" :size="13" class="floor-plan__warnings-icon" />
+      <div class="floor-plan__warnings-list">
+        <div v-for="(warning, index) in planWarnings" :key="index" class="floor-plan__warning">
+          {{ warning }}
+        </div>
+      </div>
+    </div>
+
+    <div class="floor-plan__body">
+      <div v-if="loading" class="floor-plan__state">
+        <span class="pbi-spinner pbi-spinner--sm" /> Загрузка плана…
+      </div>
+
+      <div v-else-if="error" class="floor-plan__state floor-plan__state--error" role="alert">
+        <Icon name="warning" :size="16" />
+        <span class="grow">Не удалось загрузить план: {{ error }}</span>
+        <button type="button" class="pbi-btn pbi-btn--sm" @click="retry">Повторить</button>
+      </div>
+
+      <div v-else-if="!hasItems" class="floor-plan__state floor-plan__state--empty">
+        <EmptyState icon="layers" compact :title="emptyTitle" :text="emptyText" />
+      </div>
+
+      <template v-else>
+        <div
+          ref="viewportEl"
+          class="floor-plan__viewport"
+          :class="{ 'is-zoomed': zoom > 1, 'is-panning': panning }"
+          title="Колесо мыши — масштаб, левая кнопка — перемещение"
+          @wheel="onWheel"
+          @pointerdown="onViewportPointerDown"
+          @click.capture="onViewportClickCapture"
+        >
+          <div class="floor-plan__canvas" :style="canvasStyle">
+            <svg
+              class="floor-plan__svg"
+              :viewBox="viewBox"
+              preserveAspectRatio="xMidYMid meet"
+              role="img"
+              :aria-label="svgLabel"
+              @click="onSvgClick"
+            >
+          <!-- помещения: цвет назначения, полупрозрачно -->
+          <path
+            v-for="item in rooms"
+            :key="item.key"
+            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path]"
+            :d="item.raw.path"
+            class="floor-plan__item floor-plan__item--room floor-plan__item--clickable"
+            :class="{ 'is-selected': isSelected(item) }"
+            :fill="item.raw.fill || ROOM_DEFAULT_FILL"
+            :fill-opacity="isSelected(item) ? 0.72 : 0.48"
+            :stroke="item.raw.stroke || '#8a8f98'"
+            stroke-width="0.7"
+            :data-plan-key="item.matchKey"
+            :data-category="item.raw.category"
+            :title="item.title"
+            @mouseenter="onItemEnter(item)"
+            @mouseleave="onItemLeave(item)"
+            @click.stop="onItemClick(item)"
+          />
+
+          <!-- прочие категории (если появятся) -->
+          <path
+            v-for="item in others"
+            :key="item.key"
+            v-memo="[item.key, item.raw.fill, item.raw.stroke, item.raw.path]"
+            :d="item.raw.path"
+            class="floor-plan__item floor-plan__item--other"
+            :fill="item.raw.fill || '#c8c6c4'"
+            fill-opacity="0.5"
+            :stroke="item.raw.stroke || 'none'"
+            stroke-width="0.4"
+          />
+
+          <!-- стены / окна / колонны: приглушённый фон -->
+          <path
+            v-for="item in walls"
+            :key="item.key"
+            v-memo="[item.key, item.raw.path]"
+            :d="item.raw.path"
+            class="floor-plan__item floor-plan__item--wall"
+            fill="#c9c7c4"
+            fill-opacity="0.62"
+            stroke="none"
+          />
+          <path
+            v-for="item in windows"
+            :key="item.key"
+            v-memo="[item.key, item.raw.path]"
+            :d="item.raw.path"
+            class="floor-plan__item floor-plan__item--window"
+            fill="#9fcdea"
+            fill-opacity="0.8"
+            stroke="none"
+          />
+          <path
+            v-for="item in columns"
+            :key="item.key"
+            v-memo="[item.key, item.raw.path]"
+            :d="item.raw.path"
+            class="floor-plan__item floor-plan__item--column"
+            fill="#9c9a97"
+            fill-opacity="0.78"
+            stroke="none"
+          />
+
+          <!-- двери: цвет типа двери -->
+          <path
+            v-for="item in doors"
+            :key="item.key"
+            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path]"
+            :d="item.raw.path"
+            class="floor-plan__item floor-plan__item--door floor-plan__item--clickable"
+            :class="{ 'is-selected': isSelected(item) }"
+            :fill="item.raw.fill || DOOR_DEFAULT_FILL"
+            :fill-opacity="isSelected(item) ? 1 : 0.92"
+            :stroke="item.raw.stroke || '#5a5a5a'"
+            stroke-width="0.5"
+            :data-plan-key="item.matchKey"
+            :data-category="item.raw.category"
+            :title="item.title"
+            @mouseenter="onItemEnter(item)"
+            @mouseleave="onItemLeave(item)"
+            @click.stop="onItemClick(item)"
+          />
+
+          <!-- контур выбранного/наведённого элемента поверх всех слоёв -->
+          <path
+            v-if="hoveredItem && !isSelected(hoveredItem)"
+            :d="hoveredItem.raw.path"
+            class="floor-plan__outline floor-plan__outline--hover"
+          />
+          <path
+            v-if="selectedItem"
+            :d="selectedItem.raw.path"
+            class="floor-plan__outline floor-plan__outline--selected"
+          />
+            </svg>
+          </div>
+        </div>
+
+        <div
+          class="floor-plan__zoom"
+          role="group"
+          aria-label="Масштаб плана"
+          title="Масштаб плана: колесо мыши или кнопки; процент — сбросить. Левая кнопка на плане — перемещение"
+        >
+          <button
+            type="button"
+            class="pbi-btn pbi-btn--sm floor-plan__zoom-btn floor-plan__zoom-out"
+            aria-label="Уменьшить план"
+            title="Уменьшить план"
+            :disabled="!canZoomOut"
+            @click="zoomOut"
+          >
+            <Icon name="minus" :size="12" />
+          </button>
+          <button
+            type="button"
+            class="pbi-btn pbi-btn--sm floor-plan__zoom-reset"
+            :aria-label="`Сбросить масштаб плана (сейчас ${zoomPercent}%)`"
+            :title="`Сбросить масштаб плана (${zoomPercent}%)`"
+            @click="resetZoom"
+          >
+            {{ zoomPercent }}%
+          </button>
+          <button
+            type="button"
+            class="pbi-btn pbi-btn--sm floor-plan__zoom-btn floor-plan__zoom-in"
+            aria-label="Увеличить план"
+            title="Увеличить план"
+            :disabled="!canZoomIn"
+            @click="zoomIn"
+          >
+            <Icon name="plus" :size="12" />
+          </button>
+        </div>
+
+        <div v-if="infoText" class="floor-plan__info" :class="{ 'is-selected': Boolean(selectedItem) && !hoveredItem }">
+          <span class="floor-plan__swatch" :style="{ background: infoColor }" />
+          <span class="ellipsis">{{ infoText }}</span>
+        </div>
+      </template>
+    </div>
+
+    <footer v-if="roomLegend.length || doorLegend.length" class="floor-plan__footer">
+      <div v-if="roomLegend.length" class="floor-plan__legend-group">
+        <span class="floor-plan__legend-title">Помещения:</span>
+        <span v-for="entry in roomLegend" :key="'r|' + entry.color + '|' + entry.label" class="floor-plan__legend-item">
+          <span class="floor-plan__swatch" :style="{ background: entry.color }" />
+          {{ entry.label }}
+        </span>
+      </div>
+      <div v-if="doorLegend.length" class="floor-plan__legend-group">
+        <span class="floor-plan__legend-title">Двери:</span>
+        <span v-for="entry in doorLegend" :key="'d|' + entry.color + '|' + entry.label" class="floor-plan__legend-item">
+          <span class="floor-plan__swatch" :style="{ background: entry.color }" />
+          {{ entry.label }}
+        </span>
+      </div>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.floor-plan {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.floor-plan__header {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  min-height: 32px;
+  height: auto;
+}
+
+.floor-plan__icon {
+  color: var(--pbi-accent-dark);
+}
+
+.floor-plan__selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.floor-plan__selector-label {
+  font-size: var(--pbi-fs-label);
+  color: var(--pbi-fg-2);
+  white-space: nowrap;
+}
+
+.floor-plan__select {
+  height: 24px;
+  max-width: 148px;
+  padding: 0 22px 0 6px;
+  font-size: var(--pbi-fs-small);
+  background-position:
+    calc(100% - 11px) 10px,
+    calc(100% - 7px) 10px;
+}
+
+.floor-plan__warnings {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: none;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(217, 179, 0, 0.45);
+  background: rgba(217, 179, 0, 0.1);
+  color: #7a6500;
+  font-size: var(--pbi-fs-small);
+  line-height: 1.4;
+}
+
+.floor-plan__warnings-icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.floor-plan__warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.floor-plan__warning {
+  overflow-wrap: anywhere;
+}
+
+.floor-plan__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #fbfbfa;
+}
+
+/* Вьюпорт плана: при увеличении canvas становится больше блока, появляется прокрутка. */
+.floor-plan__viewport {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #fbfbfa;
+}
+
+.floor-plan__viewport.is-zoomed {
+  cursor: grab;
+}
+
+.floor-plan__viewport.is-panning {
+  cursor: grabbing;
+}
+
+.floor-plan__canvas {
+  min-width: 100%;
+  min-height: 100%;
+}
+
+.floor-plan__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Кнопки масштаба поверх плана: − / текущий масштаб (сброс) / +. */
+.floor-plan__zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--pbi-border);
+  border-radius: var(--pbi-radius-sm);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--pbi-shadow-card);
+}
+
+.floor-plan__zoom-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.floor-plan__zoom-reset {
+  height: 24px;
+  min-width: 48px;
+  padding: 0 6px;
+  font-size: var(--pbi-fs-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.floor-plan__zoom-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.floor-plan__item {
+  vector-effect: non-scaling-stroke;
+}
+
+.floor-plan__item--clickable {
+  cursor: pointer;
+}
+
+.floor-plan__item--clickable:hover {
+  filter: brightness(1.06) saturate(1.1);
+}
+
+.floor-plan__outline {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.floor-plan__outline--hover {
+  stroke: var(--pbi-accent);
+  stroke-width: 2;
+  opacity: 0.85;
+}
+
+.floor-plan__outline--selected {
+  stroke: var(--pbi-accent-dark);
+  stroke-width: 2.6;
+}
+
+.floor-plan__info {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--pbi-border);
+  border-radius: var(--pbi-radius-sm);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--pbi-shadow-card);
+  color: var(--pbi-fg);
+  font-size: var(--pbi-fs-small);
+  pointer-events: none;
+}
+
+.floor-plan__info.is-selected {
+  border-color: var(--pbi-accent-dark);
+}
+
+.floor-plan__swatch {
+  width: 10px;
+  height: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 2px;
+  flex: none;
+}
+
+.floor-plan__state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+  color: var(--pbi-fg-2);
+  font-size: var(--pbi-fs-small);
+  text-align: center;
+}
+
+.floor-plan__state--error {
+  flex-direction: row;
+  padding: 10px 14px;
+  color: #8a2c38;
+  font-size: var(--pbi-fs-body);
+}
+
+.floor-plan__state--empty {
+  align-items: stretch;
+  padding: 0;
+}
+
+.floor-plan__state--empty :deep(.empty-state) {
+  min-height: 0;
+  padding: 12px;
+}
+
+.floor-plan__footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  max-height: 88px;
+  overflow: auto;
+  padding: 5px 10px;
+  border-top: 1px solid var(--pbi-border);
+  background: var(--pbi-surface-alt);
+  color: var(--pbi-fg-2);
+  font-size: var(--pbi-fs-label);
+}
+
+.floor-plan__legend-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+}
+
+.floor-plan__legend-title {
+  font-family: var(--pbi-font-semibold);
+  color: var(--pbi-fg-2);
+}
+
+.floor-plan__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+</style>

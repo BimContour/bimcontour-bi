@@ -1,0 +1,9 @@
+{
+  "source": "BimContour BI neutral demo reference",
+  "rows": [
+    { "purpose": "Демо: офис", "color": "#4F7CFF" },
+    { "purpose": "Демо: технические помещения", "color": "#F59E0B" },
+    { "purpose": "Демо: МОП", "color": "#22C55E" },
+    { "purpose": "Демо: паркинг", "color": "#8B5CF6" }
+  ]
+}

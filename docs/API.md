@@ -1,0 +1,99 @@
+# REST API BimContour BI
+
+Базовый URL локального сервера: `http://localhost:8790/api`. Формат — JSON UTF-8. Ошибки имеют вид
+`{ "error": { "code": "...", "message": "...", "details"?: ... } }` и HTTP-статус 4xx/5xx.
+
+Аутентификация между браузером и локальным сервером не требуется. Доступ к Tangl Cloud выполняется
+сервером с токеном из конфигурации Revit-плагина. Публичный репозиторий не содержит реальных
+токенов и идентификаторов компаний.
+
+## Служебные методы
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/health` | Проверка доступности и uptime |
+| GET | `/status` | Статус токена (без секрета), источников, БД и синхронизированных наборов |
+| POST | `/status/refresh-token` | Перечитать конфигурацию токена и обновить статус |
+| GET | `/sources/active` | Активный источник данных |
+| PUT | `/sources/active` | Переключить источник (`{"source":"tangl"}`); DWH в публичной сборке недоступен |
+
+## Модели и синхронизация
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/models` | Каталог моделей Tangl: поиск, сортировка, страницы |
+| GET | `/models/:modelId/versions` | Версии выбранной модели |
+| GET | `/columns?versionId=…` | Каталог полей версии |
+| POST | `/sync` | Запустить синхронизацию: `{"source":"tangl","items":[{"modelId":"…","versionId":"…"}],"options":{"force":false}}` |
+| GET | `/sync/jobs/:jobId` | Состояние задачи синхронизации |
+| GET | `/sync/jobs/:jobId/events` | Поток событий задачи (Server-Sent Events) |
+| GET | `/sync/sets` | Сохранённые наборы данных |
+| DELETE | `/sync/sets/:setId` | Удалить набор, если он не используется отчётами |
+| GET | `/viewer/session?versionId=…` | Параметры сессии Tangl Viewer |
+
+Имена моделей в запросе синхронизации передаёт пользователь; в репозитории нет списка реальных
+моделей по умолчанию.
+
+## Отчёты
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET / POST | `/reports` | Реестр отчётов / создание отчёта |
+| GET / PUT | `/reports/:reportId` | Детали и настройки отчёта |
+| POST | `/reports/:reportId/recalculate` | Пересчитать совпадения по текущим позициям и снимку |
+| POST | `/reports/:reportId/refresh` | Обновить снимок данных моделей отчёта |
+| PUT | `/reports/:reportId/models` | Выбрать модели отчёта |
+| POST / PUT / DELETE | `/reports/:reportId/sheets…` | Управление листами отчёта |
+| GET / POST | `/reports/:reportId/versions` | История версий / сохранить версию вручную |
+| GET | `/reports/:reportId/versions/:versionIndex` | Детали версии |
+| POST | `/reports/:reportId/versions/:versionIndex/restore` | Восстановить версию |
+
+## Позиции и экспорт
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET / PUT | `/reports/:reportId/positions` | Получить / сохранить справочник позиций |
+| POST | `/reports/:reportId/positions/seed` | Сбросить позиции из демо-сида |
+| POST | `/reports/:reportId/positions/preview` | Предпросмотр классификации по позициям |
+| DELETE | `/reports/:reportId/positions/:positionId` | Удалить позицию |
+| POST | `/reports/:reportId/positions/export` | Экспорт семантической модели (JSON/XLSX) и таблиц параметров |
+
+Формат экспорта семантической модели: `bimcontour-bi/report-model` версии 1.
+
+## Матрица, элементы и детальные листы
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/reports/:reportId/report/general` | Матрица листа «Общее»: строки, итоги, KPI, срезы |
+| GET | `/reports/:reportId/report/elements` | Элементы выбранной статьи или среза |
+| GET | `/reports/:reportId/report/elements/ids` | Идентификаторы элементов для выделения во вьюере |
+| GET | `/reports/:reportId/report/building-elements` | Элементы выбранного корпуса |
+| GET | `/reports/:reportId/report/selection-index` | Индекс выбора для 3D-вьюера |
+| GET | `/reports/:reportId/pages/:page` | Данные детального листа (`monolith`, `facade`, `doors`, `premises`, `comparison`) |
+| GET | `/reports/:reportId/pages/:page/elements` | Элементы выбранного узла детального листа |
+| GET | `/reports/:reportId/pages/:page/plan` | Данные SVG-плана помещений/дверей |
+
+## Источники отчёта и довносы
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/reports/:reportId/data-sources` | Какие файлы Revit CSV и экспликации загружены |
+| POST / DELETE | `/reports/:reportId/data-sources/revit-csv` | Загрузка / удаление CSV Revit |
+| POST / DELETE | `/reports/:reportId/data-sources/product-explication` | Загрузка / удаление экспликации Excel |
+| GET | `/dovnos-external/calculations` | Список расчётов внешнего сервиса (если он настроен) |
+
+## Переменные окружения
+
+| Переменная | Назначение |
+|---|---|
+| `PORT`, `HOST` | Адрес локального сервера (по умолчанию `127.0.0.1:8790`) |
+| `BIMCONTOUR_DATA_DIR` | Каталог SQLite, логов и загруженных файлов (по умолчанию `data/`) |
+| `TANGL_CFG_PATH` | Путь к конфигу Revit-плагина Tangl с токеном |
+| `BIMCONTOUR_TANGL_COMPANY_ID` | Необязательный запасной ID компании, если его нет в JWT/конфиге |
+| `BIMCONTOUR_BI_DOVNOS_URL` | Адрес внешнего сервиса довносов (по умолчанию локальный `:8770`) |
+| `BIMCONTOUR_BI_REVIT_ROOMS_DIR` | Запасной каталог CSV Revit, если файлы не загружены в отчёт |
+| `BIMCONTOUR_BI_PRODUCT_EXPLICATION` | Запасной путь к экспликации Excel |
+| `BIMCONTOUR_BI_URL` | Адрес API для CLI (`tools/cli/server.mjs`, `sync.mjs`) |
+
+Полную схему запросов и ответов удобнее смотреть в обработчиках `server/src/routes.mjs` и в
+клиентском API `web/src/api/index.js`.

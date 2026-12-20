@@ -1,0 +1,65 @@
+/*
+ * BimContour BI — светлая тема интерфейса, вдохновлённая Power BI.
+ * Все цвета/шрифты страницы — только через эти CSS-переменные.
+ */
+:root {
+  /* --- палитра CY26SU05 --- */
+  --pbi-accent: #118dff; /* tableAccent, maximum, dataColors[0] */
+  --pbi-accent-dark: #12239e; /* dataColors[1] — тёмно-синий, заголовки/шапка */
+  --pbi-accent-soft: #deefff; /* minimum — фон выделенной строки */
+  --pbi-accent-tint: rgba(17, 141, 255, 0.08);
+  --pbi-good: #1aab40;
+  --pbi-neutral: #d9b300;
+  --pbi-bad: #d64554;
+  --pbi-hyperlink: #0078d4;
+
+  --pbi-fg: #252423; /* foreground */
+  --pbi-fg-2: #605e5c; /* foregroundNeutralSecondary */
+  --pbi-fg-3: #b3b0ad; /* foregroundNeutralTertiary */
+
+  --pbi-bg: #f3f2f1; /* фон страницы (backgroundLight) */
+  --pbi-surface: #ffffff; /* фон визуала-карточки */
+  --pbi-surface-alt: #faf9f8; /* вторичная поверхность (вьюер, шапки таблиц) */
+  --pbi-border: #e1dfdd; /* рамка визуала */
+  --pbi-border-strong: #c8c6c4; /* backgroundNeutral */
+  --pbi-grid: #edebe9; /* линии сетки матрицы */
+
+  /* dataColors[0..9] — категориальная палитра для графиков/акцентов */
+  --pbi-color-1: #118dff;
+  --pbi-color-2: #12239e;
+  --pbi-color-3: #e66c37;
+  --pbi-color-4: #6b007b;
+  --pbi-color-5: #e044a7;
+  --pbi-color-6: #744ec2;
+  --pbi-color-7: #d9b300;
+  --pbi-color-8: #d64550;
+  --pbi-color-9: #197278;
+  --pbi-color-10: #1aab40;
+
+  /* --- шрифты (textClasses темы) --- */
+  --pbi-font: 'Segoe UI', wf_segoe-ui_normal, 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --pbi-font-semibold: 'Segoe UI Semibold', wf_segoe-ui_semibold, 'Segoe UI', 'Helvetica Neue',
+    Helvetica, Arial, sans-serif;
+  --pbi-font-display: 'DIN', 'DIN Next', 'Segoe UI Semibold', wf_segoe-ui_semibold, 'Segoe UI',
+    Arial, sans-serif;
+
+  /* textClasses: callout 24 / title 12 / header 12 / label 10 */
+  --pbi-fs-callout: 24px;
+  --pbi-fs-title: 12px;
+  --pbi-fs-header: 12px;
+  --pbi-fs-label: 10px;
+  --pbi-fs-body: 12px;
+  --pbi-fs-small: 11px;
+  --pbi-fs-page-title: 21px; /* 16pt bold из текстового поля страницы «Общий» */
+
+  /* --- геометрия / оформление --- */
+  --pbi-radius: 4px;
+  --pbi-radius-sm: 2px;
+  --pbi-shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
+  --pbi-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --pbi-focus: 0 0 0 2px #ffffff, 0 0 0 4px rgba(17, 141, 255, 0.55);
+
+  --pbi-header-h: 48px;
+  --pbi-page-title-h: 40px;
+  --pbi-gap: 8px;
+}

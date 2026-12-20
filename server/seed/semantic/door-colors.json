@@ -1,0 +1,7 @@
+{
+  "source": "BimContour BI neutral demo reference",
+  "rows": [
+    { "type": "DEMO_Дверь_1", "color": "#4F7CFF" },
+    { "type": "DEMO_Дверь_2", "color": "#22C55E" }
+  ]
+}
