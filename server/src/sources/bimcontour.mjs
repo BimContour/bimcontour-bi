@@ -149,3 +149,11 @@ export async function getGeometry(versionId, { offset = 0, limit = 5000 } = {}) 
   const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   return request(`/api/versions/${encodeURIComponent(versionId)}/geometry?${query.toString()}`, { timeoutMs: 120_000 });
 }
+
+/** One element with all exported BI properties (viewer properties panel). */
+export async function getElement(versionId, { guid, elNum } = {}) {
+  const query = new URLSearchParams();
+  if (guid !== undefined && guid !== null && String(guid).trim()) query.set('guid', String(guid).trim());
+  if (elNum !== undefined && elNum !== null && String(elNum).trim() !== '') query.set('elNum', String(elNum));
+  return request(`/api/versions/${encodeURIComponent(versionId)}/elements?${query.toString()}`, { timeoutMs: 30_000 });
+}

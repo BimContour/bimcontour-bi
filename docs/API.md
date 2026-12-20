@@ -33,6 +33,7 @@ HTTP-клиент, своего хранилища выгрузок и приё�
 | DELETE | `/sync/sets/:setId` | Удалить набор, если он не используется отчётами |
 | GET | `/viewer/session?versionId=…` | Параметры сессии Tangl Viewer (только версии Tangl; для `bcv-…` — `409 viewer_unsupported`) |
 | GET | `/viewer/bimcontour/geometry?versionId=bcv-…&offset=0&limit=2000` | Прокси геометрии BimContour Viewer из хранилища: меши/боксы, метаданные элементов (`guid`, `elNum`, `name`, `category`, `triangles`) |
+| GET | `/viewer/bimcontour/element?versionId=bcv-…&elNum=…` (или `&guid=…`) | Прокси свойств элемента BimContour для панели свойств вьюера и предпросмотра модели из каталога |
 
 Имена моделей в запросе синхронизации передаёт пользователь; в репозитории нет списка реальных
 моделей по умолчанию.

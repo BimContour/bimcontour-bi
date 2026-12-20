@@ -1343,6 +1343,23 @@ export async function registerRoutes(app) {
     }
   });
 
+  // Свойства выбранного элемента BimContour для панели свойств вьюера и предпросмотра модели.
+  app.get('/api/viewer/bimcontour/element', async (req) => {
+    const versionId = String(req.query?.versionId || '').trim();
+    if (!versionId) throw badRequest('bad_request', 'versionId обязателен');
+    const guid = req.query?.guid ? String(req.query.guid) : undefined;
+    const elNum = req.query?.elNum !== undefined && req.query?.elNum !== '' ? req.query.elNum : undefined;
+    if (!guid && elNum === undefined) throw badRequest('bad_request', 'Укажите guid или elNum элемента');
+    try {
+      return await bimcontour.getElement(versionId, { guid, elNum });
+    } catch (e) {
+      if (e instanceof bimcontour.BimContourStorageError && e.extra?.status === 404) {
+        throw notFound(e.code || 'element_not_found', e.message);
+      }
+      throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен');
+    }
+  });
+
   app.get('/api/viewer/session', async (req) => {
     const requestedVersionId = String(req.query?.versionId || '').trim();
     if (bimcontour.isNativeVersionId(requestedVersionId)) {

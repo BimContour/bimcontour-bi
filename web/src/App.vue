@@ -9,10 +9,12 @@ import SyncProgressPanel from '@/components/layout/SyncProgressPanel.vue'
 import ElementsDrawer from '@/components/general/ElementsDrawer.vue'
 import ReportsPage from '@/pages/ReportsPage.vue'
 import ModelsPage from '@/pages/ModelsPage.vue'
+import ModelViewerPage from '@/pages/ModelViewerPage.vue'
 import ReportWorkspace from '@/pages/ReportWorkspace.vue'
 
 const currentPage = computed(() => {
   if (appState.page === 'models') return ModelsPage
+  if (appState.page === 'model-view') return ModelViewerPage
   if (appState.page === 'report') return ReportWorkspace
   return ReportsPage
 })
@@ -29,7 +31,7 @@ onMounted(() => {
     <AppHeader />
     <ErrorBanner />
     <main class="app-main">
-      <component :is="currentPage" :key="appState.page === 'report' ? 'report-workspace' : appState.page" />
+      <component :is="currentPage" :key="appState.page === 'report' ? 'report-workspace' : appState.route" />
     </main>
 
     <ElementsDrawer />

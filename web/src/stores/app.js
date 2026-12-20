@@ -30,12 +30,25 @@ const LS = {
  *   /reports/:id/general|positions|settings — рабочая область отчёта
  *   /reports/:id/sheet/:sheetId         — страница листа отчёта
  *   /models                             — каталог моделей
+ *   /models/:modelId[/:versionId]       — 3D-просмотр модели BimContour и её свойств
  * Старые ссылки /reports/budget… открываются как новые: тип отчёта — поле, а не раздел.
  */
 function parseRoutePath(raw) {
   let path = String(raw || '').split('?')[0].replace(/^#/, '').replace(/\/+$/, '')
   if (!path || path === '/') path = DEFAULT_ROUTE
   if (path === '/models') return { path, page: 'models', reportId: null, section: null, sheetId: null }
+  const modelMatch = path.match(/^\/models\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?$/)
+  if (modelMatch) {
+    return {
+      path,
+      page: 'model-view',
+      modelId: modelMatch[1],
+      versionId: modelMatch[2] || '',
+      reportId: null,
+      section: null,
+      sheetId: null,
+    }
+  }
   if (path === '/reports' || path === '/reports/budget') {
     return { path: '/reports', page: 'reports', reportId: null, section: null, sheetId: null }
   }

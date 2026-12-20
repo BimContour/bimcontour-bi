@@ -189,6 +189,11 @@ function onView(model, version) {
   navigate('/general')
 }
 
+function onOpenModel(model, version = null) {
+  const chosen = version || model.latest || null
+  navigate(`/models/${encodeURIComponent(model.id)}${chosen?.id ? `/${encodeURIComponent(chosen.id)}` : ''}`)
+}
+
 function onSearchInput(event) {
   setModelsSearch(event.target.value)
 }
@@ -459,6 +464,16 @@ onMounted(() => {
                 </td>
                 <td class="models-table__actions" @click.stop>
                   <button
+                    v-if="isBimContour"
+                    type="button"
+                    class="pbi-btn pbi-btn--sm pbi-btn--ghost"
+                    title="Открыть 3D-модель и посмотреть свойства элементов"
+                    @click="onOpenModel(model)"
+                  >
+                    <Icon name="cube" :size="11" />
+                    Открыть
+                  </button>
+                  <button
                     type="button"
                     class="pbi-btn pbi-btn--sm"
                     title="Синхронизировать последнюю версию"
@@ -520,6 +535,15 @@ onMounted(() => {
                         <span v-else class="pbi-badge pbi-badge--muted">не синхр.</span>
                         <span class="versions__id tiny muted">{{ version.id }}</span>
                         <span class="pbi-card__spacer" />
+                        <button
+                          v-if="isBimContour"
+                          type="button"
+                          class="pbi-btn pbi-btn--xs pbi-btn--ghost"
+                          title="Открыть эту версию в 3D и посмотреть свойства элементов"
+                          @click="onOpenModel(model, version)"
+                        >
+                          <Icon name="cube" :size="10" /> Открыть 3D
+                        </button>
                         <button
                           type="button"
                           class="pbi-btn pbi-btn--xs"
