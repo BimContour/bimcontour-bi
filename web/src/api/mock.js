@@ -1407,6 +1407,7 @@ function buildStatus() {
     },
     sources: {
       tangl: { available: true },
+      bimcontour: { available: false, reason: 'Демо-режим: локальный сервер BI не подключён' },
       dwh: { available: false, reason: 'Демо-режим: DWH не подключён' },
     },
     activeSource,
@@ -2119,6 +2120,8 @@ export const mockApi = {
       activeSets: [],
       demo: true,
     }), 20),
+
+  bimcontourGeometry: () => respond(() => ({ versionId: '', total: 0, offset: 0, limit: 0, items: [] }), 20),
 
   viewerSession: (versionId) =>
     respond(() => {

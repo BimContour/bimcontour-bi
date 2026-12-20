@@ -5,6 +5,8 @@ import { apiState } from '@/api/state'
 import {
   appState,
   currentSheetInfo,
+  isNativeSet,
+  isTanglViewerSet,
   loadGeneral,
   navigate,
   openElementsDrawer,
@@ -24,12 +26,18 @@ import ModelPicker from '@/components/layout/ModelPicker.vue'
 import BuildingSlicer from '@/components/general/BuildingSlicer.vue'
 import MatrixTable from '@/components/general/MatrixTable.vue'
 import ViewerPanel from '@/components/general/ViewerPanel.vue'
+import BimContourViewerPanel from '@/components/general/BimContourViewerPanel.vue'
 
 const matrixRef = ref(null)
 /** Ключ localStorage с сохранённой шириной таблицы статей (доля контейнера). */
 const SPLIT_STORAGE_KEY = 'bimcontour:reports:split-ratio'
 
 const general = computed(() => appState.general)
+/** BimContour Viewer показываем, когда в отчёте есть модели BimContour и нет моделей Tangl для 3D. */
+const showBimContourViewer = computed(() => {
+  const synced = selectedSyncedModels()
+  return synced.some((model) => isNativeSet(model)) && !synced.some((model) => isTanglViewerSet(model))
+})
 const rows = computed(() => general.value?.rows || [])
 const buildings = computed(() => general.value?.buildings || [])
 const sheet = computed(() => currentSheetInfo())
@@ -267,7 +275,8 @@ defineExpose({ matrixRef })
 
       <template #second>
         <section class="pbi-card general-grid__viewer">
-          <ViewerPanel :building="appState.building" />
+          <BimContourViewerPanel v-if="showBimContourViewer" :building="appState.building" />
+          <ViewerPanel v-else :building="appState.building" />
         </section>
       </template>
     </SplitPane>

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "BimContour BI — открытый локальный BIM-сервис: Tangl Cloud → SQLite → отчёты, матрица объёмов и 3D-вьюер",
+  "description": "BimContour BI — открытый локальный BIM-сервис: Tangl Cloud и BimContour Storage → SQLite → отчёты, матрица объёмов и 3D-вьюер",
   "license": "MIT",
   "engines": {
     "node": ">=22"

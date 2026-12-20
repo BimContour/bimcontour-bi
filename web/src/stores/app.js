@@ -395,9 +395,19 @@ export function findSyncSet(modelId) {
   }, null)
 }
 
-/** Синтетический набор (демо/mock): источника в Tangl/DWH у него нет. */
+/** Синтетический набор (демо/mock): реального источника данных у него нет. */
 export function isSyntheticSet(set) {
   return set?.source === 'demo' || set?.source === 'mock'
+}
+
+/** Набор источника BimContour: выгружен Revit-плагином и хранится локально. */
+export function isNativeSet(set) {
+  return set?.source === 'bimcontour'
+}
+
+/** Набор можно открыть в Tangl Viewer (только данные Tangl Cloud). */
+export function isTanglViewerSet(set) {
+  return Boolean(set) && !isSyntheticSet(set) && !isNativeSet(set)
 }
 
 /** Модель выбора относится к синтетическому набору — синхронизировать её нечего. */
@@ -487,7 +497,7 @@ export function viewerSelectionItems() {
 /** Задача синхронизации для всех выбранных моделей (items[] одного POST /api/sync).
  *  Версия не фиксируется: сервер берёт последнюю из каталога, иначе новая версия
  *  модели никогда не синхронизируется (старый набор уже есть → пропуск).
- *  Синтетические наборы (демо/mock) пропускаются: источника в Tangl/DWH у них нет. */
+ *  Синтетические наборы (демо/mock) пропускаются: синхронизировать их не из чего. */
 export function syncTargets() {
   const targets = []
   for (const model of appState.selectedModels) {
@@ -1624,8 +1634,11 @@ export async function setSource(source) {
   try {
     const result = await api.setSource(source)
     if (appState.status) appState.status.activeSource = result.activeSource
+    const label = source === 'bimcontour'
+      ? 'BimContour — выгрузки Revit-плагина'
+      : source === 'dwh' ? 'DWH (резервный)' : 'Tangl Cloud'
     showToast(
-      source === 'dwh' ? 'Источник данных: DWH (резервный)' : 'Источник данных: Tangl Cloud',
+      `Источник данных: ${label}`,
       'info',
     )
     await refreshData()

@@ -5,7 +5,9 @@ import { api } from '@/api'
 import {
   appState,
   clearSelection,
+  isNativeSet,
   isSyntheticSet,
+  isTanglViewerSet,
   onViewerSelect,
   queueReportSettingsSave,
   selectedSyncedModels,
@@ -44,7 +46,19 @@ const attempt = ref(0)
 const syncedModels = computed(() => selectedSyncedModels())
 /** Синтетические (демо/mock) наборы: реальной версии Tangl нет — в 3D их не грузим. */
 const demoModels = computed(() => syncedModels.value.filter((model) => isSyntheticSet(model)))
-const viewerModels = computed(() => syncedModels.value.filter((model) => !isSyntheticSet(model)))
+/** Наборы BimContour хранятся локально и в Tangl Viewer не загружаются. */
+const nativeModels = computed(() => syncedModels.value.filter((model) => isNativeSet(model)))
+const viewerModels = computed(() => syncedModels.value.filter((model) => isTanglViewerSet(model)))
+const noViewerModels = computed(() => [...nativeModels.value, ...demoModels.value])
+const noViewerTitle = computed(() => {
+  if (nativeModels.value.length && demoModels.value.length) return 'BimContour и демо-данные без 3D'
+  return nativeModels.value.length ? 'BimContour без 3D' : 'Демо-набор без 3D'
+})
+const noViewerText = computed(() => (
+  nativeModels.value.length
+    ? 'Модели BimContour выгружены из Revit-плагина и хранятся локально: 3D-просмотр доступен только для моделей Tangl Cloud. Матрица, «Элементы статьи» и отчёты работают полностью.'
+    : 'Данные отчёта синтетические: у демо-модели нет реальной версии Tangl, поэтому 3D-модель не загружается. Матрица, «Элементы статьи» и статусы работают полностью.'
+))
 const unsyncedModels = computed(() => selectedUnsyncedModels())
 const totalSelectedModels = computed(() => appState.selectedModels.length)
 const primaryModel = computed(() => viewerModels.value[0] || null)
@@ -231,6 +245,13 @@ async function loadSelectedModels() {
       >
         демо · без 3D
       </span>
+      <span
+        v-if="nativeModels.length"
+        class="pbi-badge pbi-badge--muted"
+        title="BimContour: данные выгружены из Revit и хранятся локально; 3D-просмотр доступен только для моделей Tangl Cloud"
+      >
+        BimContour · без 3D
+      </span>
     </header>
 
     <div v-if="appState.selection.row" class="viewer-card__selection">
@@ -269,11 +290,11 @@ async function loadSelectedModels() {
       />
 
       <EmptyState
-        v-else-if="!viewerModels.length && demoModels.length"
+        v-else-if="!viewerModels.length && noViewerModels.length"
         icon="cube"
         compact
-        title="Демо-набор без 3D"
-        text="Данные отчёта синтетические: у демо-модели нет реальной версии Tangl, поэтому 3D-модель не загружается. Матрица, «Элементы статьи» и статусы работают полностью."
+        :title="noViewerTitle"
+        :text="noViewerText"
       />
 
       <EmptyState
@@ -281,7 +302,7 @@ async function loadSelectedModels() {
         icon="database"
         compact
         title="Выбранные модели не загружены"
-        :text="`Нет синхронизированных данных: ${unsyncedModels.map((model) => shortModelName(model.modelName)).join(', ')}. Загрузите выбранные модели из Tangl — это один запрос на все модели.`"
+        :text="`Нет синхронизированных данных: ${unsyncedModels.map((model) => shortModelName(model.modelName)).join(', ')}. Загрузите выбранные модели из активного источника — это один запрос на все модели.`"
         action-label="Загрузить выбранные"
         @action="loadSelectedModels"
       />
