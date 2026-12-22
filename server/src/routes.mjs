@@ -28,6 +28,7 @@ import {
   getSelectionIndex, parseIdList, parseSetIds,
 } from './report.mjs';
 import { withReportCache } from './report-cache.mjs';
+import { buildReportDataWorkbook } from './report-export.mjs';
 import {
   getSemanticPage, getSemanticPageElements, getSemanticPagePlan,
 } from './semantic-pages.mjs';
@@ -375,8 +376,8 @@ export async function registerRoutes(app) {
       throw badRequest('bad_sort', 'Неизвестная сортировка «' + sortRaw + '»; допустимо: ' + MODEL_SORT_KEYS.join('|'));
     }
     if (dirRaw && !['asc', 'desc'].includes(dirRaw)) throw badRequest('bad_dir', 'dir должен быть asc или desc');
-    const sortKey = sortRaw || null;
-    const dir = sortKey ? (dirRaw || 'asc') : null;
+    const sortKey = sortRaw || 'date';
+    const dir = dirRaw || (sortRaw ? 'asc' : 'desc');
     const hasCache = db.dbStats().models > 0;
     const activeSource = db.metaGet('active_source', 'tangl');
 
@@ -480,19 +481,6 @@ export async function registerRoutes(app) {
     const filtered = search ? rows.filter((r) => String(r.name || '').toLowerCase().includes(search)) : rows;
     const total = filtered.length;
     const updatedAt = db.metaGet('models_updated_at', null);
-
-    if (!sortKey) {
-      const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
-      return {
-        updatedAt,
-        sort: null,
-        dir: null,
-        total,
-        page,
-        pageSize,
-        items: slice.map((r) => mapModelRow(r, setMap, allVersions)),
-      };
-    }
 
     const mapped = filtered.map((r) => mapModelRow(r, setMap, allVersions));
     sortModels(mapped, sortKey, dir, (m) => {
@@ -734,10 +722,12 @@ export async function registerRoutes(app) {
   app.put('/api/reports/:reportId/models', async (req) => {
     const id = reportIdFromRequest(req);
     const models = Array.isArray(req.body?.models) ? req.body.models : [];
-    const result = setReportModels(id, models);
+    const source = req.body?.source ?? db.metaGet('active_source', 'tangl');
+    if (!['tangl', 'bimcontour', 'dwh'].includes(source)) throw badRequest('bad_source', 'Неизвестный источник данных');
+    const result = setReportModels(id, models, source);
     let apply = null;
-    if (result.setsChanged || result.report.report.needsRecalc) {
-      apply = recalculateReport(id);
+    if (result.report.report.needsRecalc) {
+      apply = recalculateReport(id, { setIds: result.wasDirty ? null : result.addedSetIds });
     }
     const version = rememberReportVersion(id, 'models');
     return {
@@ -763,6 +753,32 @@ export async function registerRoutes(app) {
     }
     const version = rememberReportVersion(id, 'refresh');
     return { ok: true, changed: refreshed.changed, apply, ...getReportDetail(id), version: version?.version || null };
+  });
+
+  app.get('/api/reports/:reportId/export.xlsx', async (req, reply) => {
+    const id = reportIdFromRequest(req);
+    const detail = getReportDetail(id);
+    const { report } = detail;
+    let externalDovnos = null;
+    let externalDovnosError = null;
+    if (report.settings.dovnosSource === 'external') {
+      try {
+        externalDovnos = await resolveExternalCalculation({
+          calculationId: report.settings.dovnosCalculationId || '',
+          reportName: report.name,
+        });
+      } catch (error) {
+        externalDovnosError = error.message || 'Внешний сервис довносов недоступен';
+      }
+    }
+    const file = await buildReportDataWorkbook({ ...detail, externalDovnos, externalDovnosError });
+    const encodedName = encodeURIComponent(file.fileName).replace(/'/g, '%27');
+    return reply
+      .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', `attachment; filename="report.xlsx"; filename*=UTF-8''${encodedName}`)
+      .header('Access-Control-Expose-Headers', 'Content-Disposition')
+      .header('Cache-Control', 'no-store')
+      .send(file.buffer);
   });
 
   // ---- версии отчёта (по аналогии с версиями моделей) -------------------
@@ -1264,14 +1280,16 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
+    const source = db.metaGet('active_source', 'tangl');
     const key = `page|${JSON.stringify({
       page: cacheTextKey(page),
       sets: cacheSetIdsKey(q.setIds),
+      source,
     })}`;
-    const result = withReportCache({
+    const result = await withReportCache({
       reportId,
       key,
-      compute: () => getSemanticPage({ reportId, page, setIds: q.setIds }),
+      compute: () => getSemanticPage({ reportId, page, setIds: q.setIds, source }),
     });
     return {
       ...result.value,
@@ -1283,12 +1301,14 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
+    const source = db.metaGet('active_source', 'tangl');
     const key = `page-elements|${JSON.stringify({
       page: cacheTextKey(page),
       select: cacheSelectKey(q.select),
       sets: cacheSetIdsKey(q.setIds),
+      source,
     })}`;
-    const result = withReportCache({
+    const result = await withReportCache({
       reportId,
       key,
       compute: () => getSemanticPageElements({
@@ -1296,6 +1316,7 @@ export async function registerRoutes(app) {
         page,
         setIds: q.setIds,
         select: q.select,
+        source,
       }),
     });
     return { ...result.value, dataVersion: result.dataVersion, cached: result.cached };
@@ -1305,13 +1326,15 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
-    // Ключ плана: page + building + floor; setIds на план не влияет.
+    const source = db.metaGet('active_source', 'tangl');
     const key = `page-plan|${JSON.stringify({
       page: cacheTextKey(page),
       building: cacheTextKey(q.building),
       floor: cacheTextKey(q.floor),
+      source,
+      sets: source === 'bimcontour' ? cacheSetIdsKey(q.setIds) : '',
     })}`;
-    const result = withReportCache({
+    const result = await withReportCache({
       reportId,
       key,
       compute: () => getSemanticPagePlan({
@@ -1319,6 +1342,8 @@ export async function registerRoutes(app) {
         page,
         building: q.building,
         floor: q.floor,
+        setIds: q.setIds,
+        source,
       }),
     });
     return { ...result.value, dataVersion: result.dataVersion, cached: result.cached };

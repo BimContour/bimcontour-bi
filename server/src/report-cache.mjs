@@ -170,6 +170,7 @@ export function reportDataVersion(reportId) {
 
   const payload = {
     schema: DATA_VERSION_SCHEMA,
+    source: db.metaGet('active_source', 'tangl'),
     report: report
       ? {
           reportId: report.report_id,

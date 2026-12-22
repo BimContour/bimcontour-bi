@@ -80,10 +80,12 @@ let suppressClickUntil = 0
 let previousBodyCursor = ''
 let previousBodyUserSelect = ''
 
+const planSource = computed(() => appState.status?.activeSource === 'bimcontour' ? 'bimcontour' : 'tangl')
 const requestKey = computed(() =>
   [
     props.reportId ?? '',
     props.page || '',
+    planSource.value,
     props.setIds || '',
     String(props.building || ''),
     normalizeFloor(props.floor),
@@ -132,6 +134,7 @@ async function loadPlan() {
   const seq = ++loadSeq.value
   const reportId = props.reportId
   const page = props.page
+  const source = planSource.value
   const building = String(props.building || '')
   const floor = normalizeFloor(props.floor)
   // Новый корпус/этаж — показываем план целиком (масштаб и прокрутка сбрасываются).
@@ -151,7 +154,8 @@ async function loadPlan() {
     return
   }
   const dataVersion = appState.reportDataVersion || ''
-  const cacheKey = `plan:${reportId}:${page}:${building}:${floor}`
+  const cacheKey = JSON.stringify(['plan', reportId, page, building, floor, source,
+    source === 'bimcontour' ? props.setIds : ''])
   /* Клиентский кэш плана: версия данных включает подпись Revit CSV, поэтому
      обновлённая выгрузка/пересчёт отчёта дают промах, а F5 — попадание. */
   if (dataVersion) {
@@ -560,7 +564,7 @@ const emptyText = computed(() => {
     if (!buildingOptions.value.length || !floorOptions.value.length) {
       return 'Нет данных о корпусах и этажах для построения плана — подробности в предупреждениях выше.'
     }
-    return 'Выберите корпус и этаж — план построится по выгрузке Revit.'
+    return 'Выберите корпус и этаж.'
   }
   if (planWarnings.value.length) return planWarnings.value.join(' ')
   return `Для корпуса «${props.building}» и этажа ${normalizeFloor(props.floor)} в выгрузке нет элементов плана.`
@@ -659,6 +663,7 @@ function retry() {
             class="floor-plan__item floor-plan__item--room floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
             :fill="item.raw.fill || ROOM_DEFAULT_FILL"
+            :fill-rule="planSource === 'bimcontour' ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 0.72 : 0.48"
             :stroke="item.raw.stroke || '#8a8f98'"
             stroke-width="0.7"
@@ -687,12 +692,14 @@ function retry() {
           <path
             v-for="item in walls"
             :key="item.key"
-            v-memo="[item.key, item.raw.path]"
+            v-memo="[item.key, item.raw.path, item.raw.open, planSource]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--wall"
-            fill="#c9c7c4"
+            :fill="item.raw.open ? 'none' : '#c9c7c4'"
+            :fill-rule="planSource === 'bimcontour' ? 'evenodd' : undefined"
             fill-opacity="0.62"
-            stroke="none"
+            :stroke="item.raw.open ? item.raw.stroke : 'none'"
+            stroke-width="1"
           />
           <path
             v-for="item in windows"
@@ -700,9 +707,9 @@ function retry() {
             v-memo="[item.key, item.raw.path]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--window"
-            fill="#9fcdea"
+            :fill="item.raw.open ? 'none' : '#9fcdea'"
             fill-opacity="0.8"
-            stroke="none"
+            :stroke="item.raw.open ? item.raw.stroke : 'none'"
           />
           <path
             v-for="item in columns"
@@ -710,20 +717,21 @@ function retry() {
             v-memo="[item.key, item.raw.path]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--column"
-            fill="#9c9a97"
+            :fill="item.raw.open ? 'none' : '#9c9a97'"
             fill-opacity="0.78"
-            stroke="none"
+            :stroke="item.raw.open ? item.raw.stroke : 'none'"
           />
 
           <!-- двери: цвет типа двери -->
           <path
             v-for="item in doors"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path]"
+            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, planSource]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--door floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
-            :fill="item.raw.fill || DOOR_DEFAULT_FILL"
+            :fill="item.raw.open ? 'none' : (item.raw.fill || DOOR_DEFAULT_FILL)"
+            :fill-rule="planSource === 'bimcontour' ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 1 : 0.92"
             :stroke="item.raw.stroke || '#5a5a5a'"
             stroke-width="0.5"

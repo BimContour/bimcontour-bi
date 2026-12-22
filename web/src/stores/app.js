@@ -394,10 +394,19 @@ export function findSyncSetById(setId) {
   return appState.syncSets.find((set) => String(set.setId) === String(setId)) || null
 }
 
+function currentSource() {
+  return appState.status?.activeSource || 'tangl'
+}
+
+export function activeSyncSets() {
+  const source = currentSource()
+  return appState.syncSets.filter((set) => set.source === source || (source === 'tangl' && isSyntheticSet(set)))
+}
+
 /** Самый свежий синхронизированный набор модели (для глобального выбора и синка). */
 export function findSyncSet(modelId) {
   if (!modelId) return null
-  const items = appState.syncSets.filter((set) => String(set.modelId) === String(modelId))
+  const items = activeSyncSets().filter((set) => String(set.modelId) === String(modelId))
   if (!items.length) return null
   return items.reduce((best, set) => {
     if (!best) return set
@@ -540,7 +549,42 @@ function persistSelection() {
 }
 
 export function isModelSelected(modelId) {
-  return appState.selectedModels.some((model) => String(model.modelId) === String(modelId))
+  return reportModelSelection().some((model) => String(model.modelId) === String(modelId))
+}
+
+const pendingReportModels = reactive(new Map())
+const reportModelTasks = new Map()
+const reportModelKey = (reportId, source) => `${reportId}:${source}`
+
+export function reportModelSelection() {
+  return pendingReportModels.get(reportModelKey(appState.reportId, currentSource())) || appState.selectedModels
+}
+
+function queueReportModels(models) {
+  const reportId = appState.reportId
+  const source = currentSource()
+  const key = reportModelKey(reportId, source)
+  const date = (model) => Date.parse(model.versionDate || findSyncSet(model.modelId)?.versionDate) || 0
+  pendingReportModels.set(key, [...models].sort((a, b) => date(b) - date(a)))
+  if (reportModelTasks.has(key)) return reportModelTasks.get(key)
+
+  const task = (async () => {
+    // Собираем быстрые клики в один PUT. Пока он выполняется, следующий список
+    // формируется сразу из ожидающего выбора и отправляется после ответа.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    try {
+      let desired
+      do {
+        desired = pendingReportModels.get(key)
+        await updateReportModels(desired, { reportId, source })
+      } while (pendingReportModels.get(key) !== desired)
+    } finally {
+      pendingReportModels.delete(key)
+      reportModelTasks.delete(key)
+    }
+  })()
+  reportModelTasks.set(key, task)
+  return task
 }
 
 /** Пауза до кадра, чтобы браузер успел отрисовать статус/старые данные до тяжёлой
@@ -568,19 +612,23 @@ function nextPaint() {
  * обновляется, браузер успевает её отрисовать, и только после этого меняется
  * выбор моделей — это запускает перезагрузку сцены вьюера отдельной задачей.
  */
-async function updateReportModels(models, { successText = '' } = {}) {
-  if (!appState.reportId) return false
-  const reportId = appState.reportId
+async function updateReportModels(models, { reportId, source }) {
+  const isCurrent = () => appState.reportId === reportId && currentSource() === source
   const sheetId = appState.sheetId || DEFAULT_SHEET_ID
   const building = appState.building || ''
-  flushReportSettingsSave()
-  appState.reportRecalculating = true
+  if (isCurrent()) {
+    flushReportSettingsSave()
+    appState.reportRecalculating = true
+  }
   try {
-    const result = await api.reportModels(
+    let result = await api.reportModels(
       reportId,
       models.map((model) => ({ modelId: model.modelId, modelName: model.modelName })),
+      source,
     )
-    if (appState.reportId !== reportId) return false
+    if (!isCurrent()) return true
+    if (result.source && result.source !== source) result = await api.report(reportId)
+    if (!isCurrent()) return true
 
     const sets = Array.isArray(result.sets) ? result.sets : []
     const setIds = sets.map((set) => set.set_id).filter((id) => id !== undefined && id !== null)
@@ -601,7 +649,7 @@ async function updateReportModels(models, { successText = '' } = {}) {
     } catch (error) {
       generalError = error.message
     }
-    if (appState.reportId !== reportId) return false
+    if (!isCurrent()) return true
 
     /* Свежий general сохраняем в клиентский кэш под новой dataVersion и новым
        составом наборов — следующий вход/перезагрузка будут быстрыми. */
@@ -618,6 +666,7 @@ async function updateReportModels(models, { successText = '' } = {}) {
 
     /* Даём отрисоваться фиксированному статусу «Пересчёт…» поверх старых данных. */
     await nextPaint()
+    if (!isCurrent()) return true
 
     clearSelection()
     closeDrawer()
@@ -637,17 +686,17 @@ async function updateReportModels(models, { successText = '' } = {}) {
     /* Матрица отрисована — отдельным кадром запускаем пересоздание 3D-сцены. */
     await nextTick()
     await nextPaint()
+    if (!isCurrent()) return true
     applyReportSelection(sets)
     if (!generalError) scheduleSelectionIndex()
     await nextTick()
 
-    if (successText) showToast(successText, 'success')
     return true
   } catch (error) {
     showToast(`Не удалось изменить модели отчёта: ${error.message}`, 'error', 7000)
     return false
   } finally {
-    appState.reportRecalculating = false
+    if (isCurrent()) appState.reportRecalculating = false
   }
 }
 
@@ -697,12 +746,11 @@ export async function toggleModelSelection(model) {
       showToast('Модель ещё не синхронизирована — загрузите её на странице «Модели»', 'warn', 5000)
       return
     }
+    const selection = reportModelSelection()
     const next = exists
-      ? appState.selectedModels.filter((item) => String(item.modelId) !== String(modelId))
-      : [...appState.selectedModels, { modelId, modelName: model.name || model.modelName || '' }]
-    await updateReportModels(next, {
-      successText: exists ? 'Модель убрана из отчёта' : `Модель добавлена в отчёт${model.name ? ': ' + model.name : ''}`,
-    })
+      ? selection.filter((item) => String(item.modelId) !== String(modelId))
+      : [...selection, { modelId, modelName: model.name || model.modelName || '' }]
+    await queueReportModels(next)
     return
   }
 
@@ -750,12 +798,13 @@ export async function addModelSelection(model) {
 }
 
 export async function removeModelSelection(modelId) {
-  const index = appState.selectedModels.findIndex(
+  const selection = reportModelSelection()
+  const index = selection.findIndex(
     (model) => String(model.modelId) === String(modelId),
   )
   if (index < 0) return
   if (appState.reportId) {
-    await toggleModelSelection({ id: modelId, modelName: appState.selectedModels[index].modelName })
+    await toggleModelSelection({ id: modelId, modelName: selection[index].modelName })
     return
   }
   appState.selectedModels.splice(index, 1)
@@ -768,15 +817,15 @@ export async function selectAllSyncedModels() {
   if (appState.reportId) {
     const seen = new Set()
     const models = []
-    for (const set of appState.syncSets) {
+    for (const set of activeSyncSets()) {
       if (!set.modelId || seen.has(String(set.modelId))) continue
       seen.add(String(set.modelId))
       models.push({ modelId: set.modelId, modelName: set.modelName })
     }
-    await updateReportModels(models, { successText: 'В отчёт добавлены все загруженные модели' })
+    await queueReportModels(models)
     return
   }
-  appState.selectedModels = appState.syncSets.map((set) => ({
+  appState.selectedModels = activeSyncSets().map((set) => ({
     modelId: set.modelId,
     modelName: set.modelName,
     versionId: set.versionId,
@@ -789,7 +838,7 @@ export async function selectAllSyncedModels() {
 
 export async function clearModelSelection() {
   if (appState.reportId) {
-    await updateReportModels([], { successText: 'Модели убраны из отчёта' })
+    await queueReportModels([])
     return
   }
   appState.selectedModels = []
@@ -916,6 +965,7 @@ function applyReportSelection(sets) {
     modelName: set.model_name,
     versionId: set.version_id,
     versionIndex: set.version_index,
+    versionDate: set.version_date,
     setId: set.set_id,
   }))
   if (!appState.selectedModels.some((model) => String(model.modelId) === String(appState.viewerModelId))) {
@@ -1642,11 +1692,24 @@ export async function refreshToken() {
   }
 }
 
+let sourceSwitching = false
 export async function setSource(source) {
-  const previous = appState.status?.activeSource
+  if (sourceSwitching || source === currentSource()) return
+  sourceSwitching = true
   try {
     const result = await api.setSource(source)
     if (appState.status) appState.status.activeSource = result.activeSource
+    appState.modelsPage = 1
+    if (appState.reportId) {
+      clearSelection()
+      closeDrawer()
+      resetSelectionIndex()
+      applyReportSelection([])
+      appState.reportSets = []
+      appState.reportDataVersion = ''
+      appState.general = null
+      appState.reportRecalculating = false
+    }
     const label = source === 'bimcontour'
       ? 'BimContour — выгрузки Revit-плагина'
       : source === 'dwh' ? 'DWH (резервный)' : 'Tangl Cloud'
@@ -1654,18 +1717,21 @@ export async function setSource(source) {
       `Источник данных: ${label}`,
       'info',
     )
-    await refreshData()
+    await refreshData({ sourceChanged: true })
   } catch (error) {
-    if (previous && appState.status) appState.status.activeSource = previous
     showToast(`Не удалось переключить источник: ${error.message}`, 'error')
+  } finally {
+    sourceSwitching = false
   }
 }
 
 /* ------------------------------------------------------------------ */
 /* модели                                                              */
 /* ------------------------------------------------------------------ */
-export async function loadModels({ refresh = false } = {}) {
-  if (appState.modelsLoading) return
+let modelsRequest = 0
+export async function loadModels({ refresh = false, force = false } = {}) {
+  if (appState.modelsLoading && !force) return
+  const seq = ++modelsRequest
   appState.modelsLoading = true
   appState.modelsError = null
   if (refresh) appState.modelsRefreshing = true
@@ -1678,14 +1744,17 @@ export async function loadModels({ refresh = false } = {}) {
       sort: appState.modelsSortKey || undefined,
       dir: appState.modelsSortDir || undefined,
     })
+    if (seq !== modelsRequest) return
     appState.models = result.items || []
     appState.modelsTotal = result.total ?? appState.models.length
     appState.modelsUpdatedAt = result.updatedAt || null
   } catch (error) {
-    appState.modelsError = error.message
+    if (seq === modelsRequest) appState.modelsError = error.message
   } finally {
-    appState.modelsLoading = false
-    appState.modelsRefreshing = false
+    if (seq === modelsRequest) {
+      appState.modelsLoading = false
+      appState.modelsRefreshing = false
+    }
   }
 }
 
@@ -2677,27 +2746,38 @@ export async function loadSyncSets() {
 /* ------------------------------------------------------------------ */
 /* общее обновление                                                    */
 /* ------------------------------------------------------------------ */
-export async function refreshData({ refreshModels = false } = {}) {
+export async function refreshData({ refreshModels = false, sourceChanged = false } = {}) {
   appState.revision += 1
-  await Promise.allSettled([loadStatus(), loadModels({ refresh: refreshModels })])
-  await loadSyncSets()
+  const catalog = Promise.allSettled([loadStatus(), loadModels({ refresh: refreshModels, force: sourceChanged })])
+  const syncedSets = loadSyncSets()
   if (appState.reportId) {
-    // Снимок отчёта не меняется от синхронизации: обновляем только метаданные,
-    // чтобы показать «доступны новые версии» и не трогать выбранные наборы.
     const reportId = appState.reportId
     try {
       const detail = await api.report(reportId)
-      if (appState.reportId === reportId) {
-        refreshCurrentReportMeta(detail)
+      await syncedSets
+      if (appState.reportId === reportId && (!detail.source || detail.source === currentSource())) {
+        appState.reportError = null
+        const selected = appState.selectedModels.map((model) => model.setId)
+        const sets = detail.sets || []
+        if (sets.length !== selected.length || sets.some((set, index) => set.set_id !== selected[index])) {
+          clearSelection()
+          closeDrawer()
+          resetSelectionIndex()
+          applyReportDetail(detail)
+        } else {
+          refreshCurrentReportMeta(detail)
+        }
         await loadGeneral({ silent: true })
       }
     } catch (error) {
-      appState.reportError = error.message
+      if (appState.reportId === reportId) appState.reportError = error.message
     }
+    await catalog
     return
   }
+  await Promise.all([catalog, syncedSets])
   await ensureSelection()
-  if (appState.page === 'reports') await loadReportsList()
+  if (appState.page === 'reports') await loadReportsList({ force: sourceChanged })
 }
 
 let apiModeWatcher = null

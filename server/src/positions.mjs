@@ -19,6 +19,7 @@ import { createLogger } from './log.mjs';
 import { getTypes, saveTypes, loadSeedMeta, normalizeType, slugify } from './seeds.mjs';
 import {
   getReport,
+  getActiveReportSets,
   getReportSets,
   markNeedsRecalc,
   requireReport,
@@ -698,7 +699,7 @@ export function recalculateReport(reportId, { setIds = null } = {}) {
 /** Статистика по позициям отчёта из сохранённых report_matches. */
 export function getPositionsStats(reportId, { modelVersionId } = {}) {
   const id = Number(reportId);
-  const sets = getReportSets(id).filter((set) => !modelVersionId || set.version_id === modelVersionId);
+  const sets = getActiveReportSets(id).filter((set) => !modelVersionId || set.version_id === modelVersionId);
   if (!sets.length) return { stats: new Map(), sets: [] };
   const ids = sets.map((set) => set.set_id);
   const placeholders = ids.map(() => '?').join(',');
@@ -722,7 +723,7 @@ export function previewPositions(reportId, { modelVersionId, positions = null } 
   const id = Number(reportId);
   const list = positions || getPositions(id);
   const compiled = compilePositions(list.filter((p) => p.enabled !== false));
-  const sets = getReportSets(id);
+  const sets = getActiveReportSets(id);
   const set = modelVersionId
     ? sets.find((item) => item.version_id === modelVersionId) || null
     : sets[0] || null;

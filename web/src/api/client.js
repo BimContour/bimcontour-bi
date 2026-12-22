@@ -349,10 +349,10 @@ export const api = {
       method: 'DELETE',
       timeout: 60000,
     }),
-  reportModels: (reportId, models = []) =>
+  reportModels: (reportId, models = [], source) =>
     request(`/reports/${encodeURIComponent(reportId)}/models`, {
       method: 'PUT',
-      body: { models },
+      body: { models, source },
       timeout: 600000,
     }),
   reportRecalculate: (reportId) =>

@@ -1,12 +1,13 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { api } from '@/api'
 import {
   appState,
+  findSyncSet,
   isModelSelected,
   navigate,
-  selectedSyncedModels,
+  reportModelSelection,
   toggleModelSelection,
 } from '@/stores/app'
 import { fmtDate, fmtInt, fmtModelsCount, shortModelName } from '@/utils/format'
@@ -23,28 +24,24 @@ const page = ref(1)
 const pageSize = 40
 const error = ref(null)
 let debounceTimer = null
-
-/* Оптимистичное состояние чекбокса: клик анимируется сразу, а пересчёт отчёта
-   (PUT + перерисовка матрицы) запускается после кадра — иначе UI-поток занят
-   и чекбокс визуально «залипает» до ответа сервера. */
-const pendingChecks = ref(new Map())
-const toggleBusy = ref(false)
+let requestSeq = 0
 
 /* Пикер стоит в тулбаре страницы отчёта: поповер раскрывается вниз от кнопки. */
 
-const selectedCount = computed(() => appState.selectedModels.length)
-const syncedCount = computed(() => selectedSyncedModels().length)
+const selection = computed(reportModelSelection)
+const selectedCount = computed(() => selection.value.length)
+const syncedCount = computed(() => selection.value.filter((model) => findSyncSet(model.modelId)).length)
 const selectedNames = computed(() =>
-  appState.selectedModels.map((model) => shortModelName(model.modelName)),
+  selection.value.map((model) => shortModelName(model.modelName)),
 )
 const triggerTitle = computed(() =>
   selectedCount.value
-    ? `${fmtModelsCount(selectedCount.value)}: ${appState.selectedModels.map((m) => m.modelName).join(', ')}`
+    ? `${fmtModelsCount(selectedCount.value)}: ${selection.value.map((m) => m.modelName).join(', ')}`
     : 'Выбрать модели для отчёта (можно несколько)',
 )
 const triggerName = computed(() => {
   if (!selectedCount.value) return 'Выбрать модели'
-  if (selectedCount.value === 1) return appState.selectedModels[0].modelName
+  if (selectedCount.value === 1) return selection.value[0].modelName
   return selectedNames.value.join(', ')
 })
 const triggerMeta = computed(() => {
@@ -53,16 +50,11 @@ const triggerMeta = computed(() => {
 })
 
 function syncSetOf(model) {
-  if (!model?.id) return null
-  return appState.syncSets
-    .filter((set) => String(set.modelId) === String(model.id))
-    .reduce((best, set) => {
-      if (!best) return set
-      return Number(set.versionIndex) > Number(best.versionIndex) ? set : best
-    }, null)
+  return findSyncSet(model?.id)
 }
 
 async function load({ reset = true } = {}) {
+  const seq = ++requestSeq
   if (reset) {
     page.value = 1
     items.value = []
@@ -76,15 +68,20 @@ async function load({ reset = true } = {}) {
       search: search.value,
       page: page.value,
       pageSize,
+      sort: 'date',
+      dir: 'desc',
     })
+    if (seq !== requestSeq) return
     const nextItems = result.items || []
     items.value = reset ? nextItems : items.value.concat(nextItems)
     total.value = result.total ?? items.value.length
   } catch (err) {
-    error.value = err.message
+    if (seq === requestSeq) error.value = err.message
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -110,56 +107,12 @@ function onSearchInput(event) {
 }
 
 function isModelChecked(model) {
-  const id = String(model.id)
-  const pending = pendingChecks.value.get(id)
-  return pending === undefined ? isModelSelected(model.id) : pending
+  return isModelSelected(model.id)
 }
 
-/** Ждём два кадра, чтобы анимация чекбокса успела отрисоваться до пересчёта отчёта.
- *  В фоновой вкладке rAF может быть заморожен — тогда страхуемся таймером. */
-function nextFrame() {
-  return new Promise((resolve) => {
-    let done = false
-    const finish = () => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      resolve()
-    }
-    const timer = setTimeout(finish, 100)
-    requestAnimationFrame(() => requestAnimationFrame(finish))
-  })
-}
-
-async function onToggleModel(model) {
-  if (toggleBusy.value) return
-  const exists = isModelSelected(model.id)
-  // Несинхронизированную модель в отчёт не добавить — пусть стор покажет подсказку,
-  // не включая оптимистичный чекбокс, который пришлось бы сразу откатывать.
-  if (appState.reportId && !exists && !syncSetOf(model)) {
-    toggleModelSelection(model)
-    return
-  }
-
-  const id = String(model.id)
-  const desired = !isModelChecked(model)
-  const pending = new Map(pendingChecks.value)
-  pending.set(id, desired)
-  pendingChecks.value = pending
-  toggleBusy.value = true
-
-  await nextTick()
-  await nextFrame()
-
-  try {
-    await toggleModelSelection(model)
-  } finally {
-    const rest = new Map(pendingChecks.value)
-    rest.delete(id)
-    pendingChecks.value = rest
-    toggleBusy.value = false
-  }
-}
+watch(() => appState.status?.activeSource, () => {
+  if (open.value) load()
+})
 
 function goModels() {
   open.value = false
@@ -218,7 +171,7 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div class="pbi-popover__list" :class="{ 'is-busy': toggleBusy }">
+      <div class="pbi-popover__list">
         <div v-if="loading" class="pbi-popover__empty">
           <span class="pbi-spinner pbi-spinner--sm" /> Загрузка…
         </div>
@@ -231,8 +184,9 @@ onBeforeUnmount(() => {
           :key="model.id"
           type="button"
           class="pbi-popover__item model-picker__item"
-          :class="{ 'is-selected': isModelChecked(model), 'is-pending': pendingChecks.has(String(model.id)) }"
-          @click="onToggleModel(model)"
+          :class="{ 'is-selected': isModelChecked(model) }"
+          :aria-pressed="isModelChecked(model)"
+          @click="toggleModelSelection(model)"
         >
           <span class="model-picker__check" :class="{ 'is-checked': isModelChecked(model) }">
             <Icon v-if="isModelChecked(model)" name="check" :size="10" />
@@ -379,10 +333,6 @@ onBeforeUnmount(() => {
   transition: background-color 0.12s ease;
 }
 
-.pbi-popover__list.is-busy .model-picker__item {
-  cursor: progress;
-}
-
 .model-picker__item .pbi-badge {
   margin-top: 2px;
 }
@@ -419,31 +369,10 @@ onBeforeUnmount(() => {
   border-color: var(--pbi-accent);
 }
 
-/* Поп-анимация только у переключаемой строки: при открытии поповера уже выбранные
-   чекбоксы не «прыгают». */
-.model-picker__item.is-pending .model-picker__check {
-  animation: model-picker-check-pop 0.18s ease-out;
-}
-
-@keyframes model-picker-check-pop {
-  0% {
-    transform: scale(0.8);
-  }
-  55% {
-    transform: scale(1.12);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .model-picker__item,
   .model-picker__check {
     transition: none;
-  }
-  .model-picker__item.is-pending .model-picker__check {
-    animation: none;
   }
   .model-picker__item:active .model-picker__check {
     transform: none;

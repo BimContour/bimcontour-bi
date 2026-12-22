@@ -9,17 +9,17 @@
 //   - doors: enabled positions (4 door article groups, unit 'шт') + report_matches;
 //     floor/dimensions from Revit CSV by TanglGuid = elements.element_guid, with a
 //     Tangl fallback (Revit export does not match Tangl ElementGuid in the current snapshot).
-//   - premises: Revit CSV rooms only (no Tangl join); plan/legend from CSV.
-//   - comparison: product explication Excel × Revit CSV rooms (port of СверкаПомещений).
+//   - premises and comparison: rooms and plans from the selected BIM source.
 import * as db from './db.mjs';
 import { getPositions } from './positions.mjs';
-import { requireReport } from './reports.mjs';
+import { getActiveReportSets, requireReport } from './reports.mjs';
 import { parseSetIds, round3, compareSort } from './report.mjs';
 import { badRequest, notFound } from './errors.mjs';
 import { createLogger } from './log.mjs';
 import {
   getRevitData, doorFloorPlanEntries, roomFloorEntries, planLookup, floorText,
 } from './semantic/revit-csv.mjs';
+import { getBimContourPlanData, bimContourFloors, buildBimContourSection } from './semantic/bimcontour-plan.mjs';
 import {
   buildingsList, rebarRatesList, rebarRateMap, roomColorsList,
   roomColorMap, doorColorMap, roomColor, doorColor, ROOM_COLOR_DEFAULT, refKey,
@@ -328,12 +328,9 @@ function elementKey(setId, guid) {
 // ===========================================================================
 // Active sets / positions / select parsing
 // ===========================================================================
-function getActiveSets(reportId, setIdsParam) {
-  const d = db.getDb();
-  const all = d.prepare(`
-    SELECT s.* FROM report_sets rs JOIN sync_sets s ON s.set_id = rs.set_id
-    WHERE rs.report_id = ? ORDER BY s.set_id
-  `).all(Number(reportId));
+function getActiveSets(reportId, setIdsParam, source) {
+  if (Array.isArray(setIdsParam) && !setIdsParam.length) return [];
+  const all = getActiveReportSets(reportId, source);
   const wanted = parseSetIds(setIdsParam);
   if (!wanted) return all;
   return all.filter((set) => wanted.includes(set.set_id));
@@ -1024,7 +1021,8 @@ function collectDoorRecords({ reportId, sets, positions, revit }) {
       continue;
     }
     const elementGuid = trimText(row.element_guid).toLowerCase();
-    const revitRow = elementGuid && revitAvailable ? revit.doorsByGuid.get(elementGuid) : null;
+    const doorKey = revit?.native ? `${row.model_version_id}:${elementGuid}` : elementGuid;
+    const revitRow = elementGuid && revitAvailable ? revit.doorsByGuid.get(doorKey) : null;
     let floor;
     let dimensions;
     if (revitRow) {
@@ -1044,7 +1042,7 @@ function collectDoorRecords({ reportId, sets, positions, revit }) {
       guid: row.guid,
       elNum: row.el_num,
       modelVersionId: row.model_version_id,
-      building: buildingLabel(row.element_building || row.match_building),
+      building: buildingLabel((revit?.native && revitRow?.building) || row.element_building || row.match_building),
       group: trimText(position.path?.[2]) || EMPTY_LABEL,
       floor,
       dimensions,
@@ -1096,11 +1094,15 @@ function planLegend(roomRows) {
   });
 }
 
-function buildDoorsPage({ reportId, sets }) {
+function planFloors(revit, order, csvFloors) {
+  const list = revit.native ? bimContourFloors : csvFloors;
+  return list(revit, order.compare, compareFloorLabels);
+}
+
+function buildDoorsPage({ reportId, sets, revit }) {
   const started = Date.now();
   const order = makeBuildingOrder();
   const positions = positionsForPage(reportId, 'doors');
-  const revit = getRevitData({ dir: getReportRevitDir(reportId) });
   const warnings = [];
   const payload = {
     page: 'doors',
@@ -1112,7 +1114,7 @@ function buildDoorsPage({ reportId, sets }) {
     rows: [],
     totals: { count: null },
     legend: roomLegendRows(true, revit),
-    floors: doorFloorPlanEntries(revit, (a, b) => order.compare(a, b), compareFloorLabels),
+    floors: planFloors(revit, order, doorFloorPlanEntries),
     meta: {
       elements: 0, matches: 0, positions: positions.length, articles: positions.length, rows: 0,
       revitMatched: 0, revitFallback: 0, revitUnavailable: 0, unmatchedRevit: 0, skippedNoType: 0,
@@ -1244,7 +1246,7 @@ function buildDoorsPage({ reportId, sets }) {
     && stats.revitFallback / Math.max(1, stats.matches) > 0.2) {
     fallbackWarning = `Для ${stats.revitFallback} из ${stats.matches} совпадений дверей не найдена строка Revit по TanglGuid — использованы этаж и габариты из Tangl`;
   }
-  if (fallbackWarning) warnings.push(fallbackWarning);
+  if (!revit.native && fallbackWarning) warnings.push(fallbackWarning);
 
   payload.meta = {
     elements: stats.elements,
@@ -1267,10 +1269,9 @@ function buildDoorsPage({ reportId, sets }) {
   return payload;
 }
 
-function doorsElements({ reportId, sets, select }) {
+function doorsElements({ reportId, sets, select, revit }) {
   const positions = positionsForPage(reportId, 'doors');
   if (!sets.length || !positions.length) return { items: [], total: 0, select };
-  const revit = getRevitData({ dir: getReportRevitDir(reportId) });
   const { records } = collectDoorRecords({ reportId, sets, positions, revit });
   const fBuilding = selectValue(select, 'building');
   const fGroup = selectValue(select, 'group');
@@ -1298,10 +1299,9 @@ function doorsElements({ reportId, sets, select }) {
 // ===========================================================================
 // Premises
 // ===========================================================================
-function buildPremisesPage({ reportId, sets }) {
+function buildPremisesPage({ reportId, sets, revit }) {
   const started = Date.now();
   const order = makeBuildingOrder();
-  const revit = getRevitData({ dir: getReportRevitDir(reportId) });
   const warnings = [...revit.warnings];
   const legend = roomColorsList()
     .map((row) => ({ purpose: trimText(row?.purpose), color: trimText(row?.color) || ROOM_COLOR_DEFAULT }))
@@ -1367,7 +1367,7 @@ function buildPremisesPage({ reportId, sets }) {
   ));
 
   const totalArea = sumNullable(rows.map((row) => row.area));
-  const floors = roomFloorEntries(revit, (a, b) => order.compare(a, b), compareFloorLabels);
+  const floors = planFloors(revit, order, roomFloorEntries);
   payload.rows = rows;
   payload.buildings = [...new Set(rows.map((row) => row.building))].sort((a, b) => order.compare(a, b));
   payload.floors = floors;
@@ -1386,9 +1386,8 @@ function buildPremisesPage({ reportId, sets }) {
   return payload;
 }
 
-function premisesElements({ reportId, sets, select }) {
+function premisesElements({ sets, select, revit }) {
   if (!sets.length) return { items: [], total: 0, select };
-  const revit = getRevitData({ dir: getReportRevitDir(reportId) });
   if (!revit.available) return { items: [], total: 0, select };
   const fBuilding = selectValue(select, 'building');
   const fFloor = selectValue(select, 'floor');
@@ -1429,10 +1428,9 @@ function premisesElements({ reportId, sets, select }) {
 // ===========================================================================
 // Room comparison (Сопоставление помещений)
 // ===========================================================================
-function buildComparisonPage({ reportId, sets }) {
+function buildComparisonPage({ reportId, sets, revit }) {
   const started = Date.now();
   const order = makeBuildingOrder();
-  const revit = getRevitData({ dir: getReportRevitDir(reportId) });
   const products = getProductExplication({ path: getReportProductExplicationPath(reportId) });
   const warnings = [];
   for (const warning of [...(revit.warnings || []), ...(products.warnings || [])]) {
@@ -1484,7 +1482,7 @@ function buildComparisonPage({ reportId, sets }) {
   const buildings = [...new Set(rooms.map((room) => buildingLabel(room.building)))]
     .sort((a, b) => order.compare(a, b));
   payload.buildings = buildings;
-  payload.floors = roomFloorEntries(revit, (a, b) => order.compare(a, b), compareFloorLabels);
+  payload.floors = planFloors(revit, order, roomFloorEntries);
   payload.rows = rows;
   payload.summary = comparison.summary;
   payload.results = comparison.results;
@@ -1516,7 +1514,7 @@ const PLAN_STROKES = {
   Колонна: '#6b7280',
 };
 
-function buildPlanPayload(building, floor, entry, revit) {
+function buildPlanPayload(entry, revit) {
   const roomColorLookup = roomColorMap();
   const doorColorLookup = doorColorMap();
   const items = entry.items.map((row) => {
@@ -1534,6 +1532,7 @@ function buildPlanPayload(building, floor, entry, revit) {
       doorHeight: null,
       doorWidth: null,
       tanglGuid: row.tanglGuid ?? null,
+      ...(row.open ? { open: true } : {}),
     };
     if (row.category === 'Помещение') {
       item.fill = roomColor(row.department, roomColorLookup);
@@ -1559,11 +1558,11 @@ function buildPlanPayload(building, floor, entry, revit) {
     height: entry.height ?? 0,
     items,
     legend,
-    warnings: [...(revit.warnings || [])],
+    warnings: [...(entry.warnings || revit.warnings || [])],
   };
 }
 
-function getPlan({ page, building, floor, reportId }) {
+function getPlan({ page, building, floor, reportId, setIds, source }) {
   const pageId = requirePageId(page);
   if (!PLAN_PAGES.has(pageId)) {
     throw notFound('plan_not_available', `План недоступен для страницы «${pageId}»: только premises, doors и comparison`);
@@ -1575,6 +1574,17 @@ function getPlan({ page, building, floor, reportId }) {
   }
   const buildingKey = buildingLabel(buildingRaw);
   const floorValue = floorKey(floorRaw);
+  if (source === 'bimcontour') {
+    const sets = getActiveSets(reportId, setIds, source);
+    return getBimContourPlanData(sets).then(async (revit) => {
+      const entry = planLookup(revit, buildingKey, floorValue);
+      if (entry) return buildPlanPayload(await buildBimContourSection(revit, entry), revit);
+      return {
+        building: buildingKey, floor: floorValue, width: 0, height: 0, items: [], legend: [],
+        warnings: [...revit.warnings, `Нет данных BimContour для корпуса «${buildingKey}» и этажа «${floorValue}»`],
+      };
+    });
+  }
   const revit = getRevitData({ dir: getReportRevitDir(reportId) });
   const payload = {
     building: buildingKey,
@@ -1591,43 +1601,48 @@ function getPlan({ page, building, floor, reportId }) {
     payload.warnings.push(`Нет данных плана для корпуса «${buildingKey}» и этажа «${floorValue}»`);
     return payload;
   }
-  return buildPlanPayload(buildingKey, floorValue, entry, revit);
+  return buildPlanPayload(entry, revit);
 }
 
 // ===========================================================================
 // Public API
 // ===========================================================================
-export function getSemanticPage({ reportId, page, setIds } = {}) {
+function withPlanData({ reportId, sets, source }, compute) {
+  if (source === 'bimcontour') {
+    return getBimContourPlanData(sets).then((revit) => compute({ reportId, sets, revit }));
+  }
+  return compute({ reportId, sets, revit: getRevitData({ dir: getReportRevitDir(reportId) }) });
+}
+
+export function getSemanticPage({ reportId, page, setIds, source } = {}) {
   const id = Number(reportId);
   requireReport(id);
   const pageId = requirePageId(page);
-  const sets = getActiveSets(id, setIds);
+  const sets = getActiveSets(id, setIds, source);
   if (pageId === 'monolith') return buildMonolithPage({ reportId: id, sets, setIdsParam: setIds });
   if (pageId === 'facade') return buildFacadePage({ reportId: id, sets });
-  if (pageId === 'doors') return buildDoorsPage({ reportId: id, sets });
-  if (pageId === 'comparison') return buildComparisonPage({ reportId: id, sets });
-  return buildPremisesPage({ reportId: id, sets });
+  const compute = pageId === 'doors' ? buildDoorsPage : pageId === 'comparison' ? buildComparisonPage : buildPremisesPage;
+  return withPlanData({ reportId: id, sets, source }, compute);
 }
 
-export function getSemanticPageElements({ reportId, page, setIds, select } = {}) {
+export function getSemanticPageElements({ reportId, page, setIds, select, source } = {}) {
   const id = Number(reportId);
   requireReport(id);
   const pageId = requirePageId(page);
   const parsedSelect = parseSelect(select);
-  const sets = getActiveSets(id, setIds);
+  const sets = getActiveSets(id, setIds, source);
   if (pageId === 'monolith') return monolithElements({ reportId: id, sets, select: parsedSelect });
   if (pageId === 'facade') return facadeElements({ sets, select: parsedSelect });
-  if (pageId === 'doors') return doorsElements({ reportId: id, sets, select: parsedSelect });
-  if (pageId === 'comparison') return premisesElements({ reportId: id, sets, select: parsedSelect });
-  return premisesElements({ reportId: id, sets, select: parsedSelect });
+  const compute = pageId === 'doors' ? doorsElements : premisesElements;
+  return withPlanData({ reportId: id, sets, source }, (params) => compute({ ...params, select: parsedSelect }));
 }
 
-export function getSemanticPagePlan({ reportId, page, building, floor } = {}) {
+export function getSemanticPagePlan({ reportId, page, building, floor, setIds, source } = {}) {
   if (reportId !== undefined && reportId !== null) {
     const id = Number(reportId);
     requireReport(id);
   }
-  return getPlan({ page, building, floor, reportId });
+  return getPlan({ page, building, floor, reportId, setIds, source });
 }
 
 export const __testing = {

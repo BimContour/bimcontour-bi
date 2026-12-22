@@ -9,6 +9,7 @@
 import { computed, ref, watch } from 'vue'
 
 import { api } from '@/api'
+import { requestFile } from '@/api/client'
 import { apiState } from '@/api/state'
 import {
   appState,
@@ -27,6 +28,7 @@ import {
   positionsState,
 } from '@/stores/positions'
 import { fmtDateTime, fmtInt } from '@/utils/format'
+import { downloadBlob } from '@/utils/download'
 import Icon from '@/components/common/Icon.vue'
 
 const EXTERNAL_DOVNOS_URL = 'http://127.0.0.1:8770/'
@@ -43,6 +45,24 @@ const calculationId = computed(() =>
 )
 const savingSource = ref(false)
 const savingCalculation = ref(false)
+const exportingData = ref(false)
+
+async function exportReportData() {
+  const reportId = appState.reportId
+  if (!reportId || exportingData.value) return
+  exportingData.value = true
+  try {
+    await flushReportSettingsSave()
+    const { blob, filename } = await requestFile(`/reports/${encodeURIComponent(reportId)}/export.xlsx`, {
+      method: 'GET', fileName: 'Данные отчёта.xlsx',
+    })
+    downloadBlob(blob, filename)
+  } catch (error) {
+    showToast(`Не удалось выгрузить данные отчёта: ${error.message}`, 'error')
+  } finally {
+    exportingData.value = false
+  }
+}
 
 const exportResultTitle = computed(() => {
   const result = exportResult.value
@@ -370,6 +390,34 @@ async function deleteProductFile() {
     </div>
 
     <div class="settings-page__body">
+      <section class="pbi-card settings-card" aria-label="Экспорт данных отчёта">
+        <header class="pbi-card__header">
+          <Icon name="download" :size="13" class="settings-card__icon" />
+          <h2 class="pbi-card__title">Экспорт данных отчёта</h2>
+        </header>
+        <div class="pbi-card__body settings-card__body">
+          <div class="settings-row">
+            <div class="settings-row__text">
+              <span class="settings-row__hint tiny">
+                Рассчитанные таблицы всех листов по моделям активного источника.
+              </span>
+            </div>
+            <div class="settings-row__control">
+              <button
+                type="button"
+                class="pbi-btn pbi-btn--sm pbi-btn--primary"
+                :disabled="exportingData || !hasReport || demo || appState.reportRecalculating"
+                @click="exportReportData"
+              >
+                <span v-if="exportingData" class="pbi-spinner pbi-spinner--sm pbi-spinner--light" />
+                <Icon v-else name="download" :size="11" />
+                {{ exportingData ? 'Готовлю файл…' : 'Скачать данные (.xlsx)' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="pbi-card settings-card" aria-label="Экспорт семантической модели">
         <header class="pbi-card__header">
           <Icon name="download" :size="13" class="settings-card__icon" />

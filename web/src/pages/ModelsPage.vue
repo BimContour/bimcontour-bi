@@ -5,11 +5,13 @@ import { api } from '@/api'
 import { apiState } from '@/api/state'
 import {
   addModelSelection,
+  activeSyncSets,
   appState,
   clearModelSelection,
   isModelSelected,
   loadModels,
   navigate,
+  reportModelSelection,
   selectAllSyncedModels,
   setModelsPage,
   setModelsPageSize,
@@ -80,19 +82,19 @@ const emptyModelsHint = computed(() => (
     : 'Измените поисковый запрос или нажмите «Обновить данные» в шапке, чтобы перечитать каталог моделей из Tangl.'
 ))
 const syncedSetsCount = computed(
-  () => appState.syncSets.length || appState.status?.db?.syncedSets || 0,
+  () => activeSyncSets().length,
 )
 const syncedModelIds = computed(
-  () => new Set(appState.syncSets.map((set) => set.modelId).filter(Boolean)),
+  () => new Set(activeSyncSets().map((set) => set.modelId).filter(Boolean)),
 )
 const demo = computed(() => apiState.mode === 'mock')
 
-const selectedCount = computed(() => appState.selectedModels.length)
+const selectedCount = computed(() => reportModelSelection().length)
 const allSyncedSelected = computed(
   () =>
     syncedModelIds.value.size > 0 &&
-    appState.selectedModels.length === syncedModelIds.value.size &&
-    appState.selectedModels.every((model) => syncedModelIds.value.has(String(model.modelId))),
+    reportModelSelection().length === syncedModelIds.value.size &&
+    reportModelSelection().every((model) => syncedModelIds.value.has(String(model.modelId))),
 )
 
 function onToggleAll() {

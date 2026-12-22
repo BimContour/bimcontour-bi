@@ -7,6 +7,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { readXlsxSheet } from '../server/src/semantic/xlsx-reader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -47,7 +49,7 @@ async function startFakeStorage(rows, fields) {
     {
       id: versionId, versionIndex: 2, date: '2026-12-21T10:00:00.000Z', totalElementsCount: rows.length,
       status: 'completed', completedAt: '2026-12-21T10:00:00.000Z', elements: rows.length,
-      fields: fields.length, geometryElements: 2,
+      fields: fields.length, geometryElements: 3,
     },
     {
       id: 'bcv-33333333-3333-4333-8333-333333333333', versionIndex: 1, date: '2026-12-20T10:00:00.000Z',
@@ -63,12 +65,16 @@ async function startFakeStorage(rows, fields) {
   const geometry = {
     versionId,
     modelId,
-    total: 2,
+    total: 3,
     offset: 0,
     limit: 5000,
     items: [
       { guid: rows[0].Guid, elNum: 1, name: rows[0].Name, category: rows[0].Category, triangles: 1, positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] },
       { guid: rows[1].Guid, elNum: 2, name: rows[1].Name, category: rows[1].Category, triangles: 12, bounds: { min: [0, 0, 0], max: [0.4, 0.4, 3] } },
+      {
+        guid: rows[3].Guid, elNum: 4, name: rows[3].Name, category: rows[3].Category, triangles: 2,
+        positions: [0, 0, 0, 1, 0, 0, 1, 0, 2, 0, 0, 2], indices: [0, 1, 2, 0, 2, 3],
+      },
     ],
   };
   const server = http.createServer(async (req, res) => {
@@ -80,7 +86,7 @@ async function startFakeStorage(rows, fields) {
     if (req.method === 'GET' && url.pathname === '/api/summary') {
       return json(200, {
         name: 'BimContour Storage', models: 1, versions: 2, elements: rows.length * 2,
-        geometryElements: 2, uploading: 0, updatedAt: catalog.updatedAt,
+        geometryElements: 3, uploading: 0, updatedAt: catalog.updatedAt,
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/models') {
@@ -160,6 +166,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       Name: 'Демо-колонна 1', Category: 'Колонны',
       [descriptionField]: 'DEMO_Монолитная колонна', 'Pars.Объем': '4.25', 'Pars.Площадь': '8',
       'Pars.KS_Описание': 'Учебная колонна', [buildingField]: 'Корпус A', [floorField]: '2',
+      'Plan.Kind': 'column', 'Plan.Level': 'Уровень 2', 'Plan.Elevation': 0,
     }),
     row('11111111-1111-4111-8111-111111111103', 3, {
       Name: 'Демо-окно 1', Category: 'Окна',
@@ -170,11 +177,18 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       Name: 'Демо-дверь 1', Category: 'Двери',
       [descriptionField]: 'DEMO_Дверной блок', 'Pars.Объем': '0.8', 'Pars.Площадь': '2.1',
       'Pars.ADSK_Количество': '1', 'Pars.KS_Описание': 'Учебная дверь', [buildingField]: 'Корпус B', [floorField]: '1',
+      'Plan.Kind': 'door', 'Plan.Elevation': 0, 'Plan.DoorWidth': '1000',
     }),
     row('11111111-1111-4111-8111-111111111105', 5, {
       Name: 'Демо-прочий элемент', Category: 'Обобщенные модели',
       [descriptionField]: 'DEMO_Неизвестный тип', 'Pars.Объем': '9',
       'Pars.KS_Описание': 'Учебный неопознанный элемент', [buildingField]: 'Корпус A', [floorField]: '3',
+    }),
+    row('11111111-1111-4111-8111-111111111106', 6, {
+      Name: 'Учебное помещение', Category: 'Помещения', [buildingField]: 'Корпус A',
+      'Plan.Kind': 'room', 'Plan.Level': 'Уровень 2', 'Plan.Elevation': 0,
+      'Plan.RoomNumber': '201', 'Plan.RoomName': 'Учебное помещение', 'Plan.RoomArea': 20,
+      'Plan.RoomBoundary': '0,0;5,0;5,4;0,4|1,1;2,1;2,2;1,2',
     }),
   ];
   const fields = [...new Set(rows.flatMap((item) => Object.keys(item)).filter((key) => ![
@@ -182,6 +196,10 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   ].includes(key)))];
   const storage = await startFakeStorage(rows, fields);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimcontour-bi-native-http-'));
+  fs.writeFileSync(path.join(tempDir, 'legacy.csv'), [
+    'Building;KSlvlnum;Category;Number;Path_D;ViewBoxW;ViewBoxH',
+    'Корпус A;2;Помещение;CSV-201;M0,0 L20,0 L20,20 Z;20;20',
+  ].join('\n'));
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let stderr = '';
@@ -193,6 +211,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       HOST: '127.0.0.1',
       BIMCONTOUR_DATA_DIR: tempDir,
       BIMCONTOUR_STORAGE_URL: storage.url,
+      BIMCONTOUR_BI_REVIT_ROOMS_DIR: tempDir,
       TANGL_CFG_PATH: path.join(tempDir, 'missing-token.cfg'),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -231,10 +250,27 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   const active = await call('/sources/active');
   assert.equal(active.body.sources.bimcontour.available, true);
 
+  const db = new Database(path.join(tempDir, 'bimcontour-bi.sqlite'));
+  try {
+    const insert = db.prepare(`INSERT INTO sync_sets
+      (source, model_id, model_name, version_id, version_index, version_date, elements, fields, field_names_json, synced_at)
+      VALUES ('tangl', ?, ?, ?, 1, ?, 0, 0, '[]', ?)`);
+    insert.run('newer', 'Новая модель', 'tg-newer', '2026-03-01T10:00:00Z', '2026-03-01T10:00:00Z');
+    insert.run('older', 'Старая модель', 'tg-older', '2026-02-01T10:00:00Z', '2026-03-02T10:00:00Z');
+  } finally {
+    db.close();
+  }
+  const tanglModels = await call('/reports/1/models', {
+    method: 'PUT', body: { models: ['older', 'newer'] },
+  });
+  assert.equal(tanglModels.status, 200);
+  assert.deepEqual(tanglModels.body.sets.map((set) => set.model_id), ['newer', 'older']);
+
   // Source switch works without a Tangl token.
   const switched = await call('/sources/active', { method: 'PUT', body: { source: 'bimcontour' } });
   assert.equal(switched.status, 200);
   assert.equal(switched.body.activeSource, 'bimcontour');
+  assert.deepEqual((await call('/reports/1')).body.sets, []);
 
   let models = await call('/models?allVersions=1');
   assert.equal(models.status, 200);
@@ -244,8 +280,8 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(model.id, storage.modelId);
   assert.equal(model.versionsCount, 2);
   assert.deepEqual(model.versions.map((item) => item.versionIndex), [2, 1]);
-  assert.equal(model.latest.totalElementsCount, 5);
-  assert.equal(model.latest.geometryElements, 2);
+  assert.equal(model.latest.totalElementsCount, rows.length);
+  assert.equal(model.latest.geometryElements, 3);
   assert.equal(model.synced, null);
 
   models = await call('/models?pageSize=1&search=демо');
@@ -280,7 +316,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(job?.state, 'done', JSON.stringify(job?.error || job?.log?.slice(-5)));
   const setId = job.result.sets[0].setId;
   assert.equal(job.result.sets[0].versionId, storage.versionId);
-  assert.equal(job.result.sets[0].elements, 5);
+  assert.equal(job.result.sets[0].elements, rows.length);
   assert.ok(storage.tableRequests.length >= 1);
   assert.ok(storage.tableRequests[0].includes('Pars.Объем'));
 
@@ -319,11 +355,11 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
 
   const general = await call('/reports/1/report/general?sheet=general');
   assert.equal(general.status, 200);
-  assert.equal(general.body.kpi.elements, 5);
+  assert.equal(general.body.kpi.elements, rows.length);
   assert.equal(general.body.kpi.typesWithData, 4);
   assert.equal(general.body.kpi.volume, 16.75);
   assert.equal(general.body.kpi.area, 6.5);
-  assert.equal(general.body.meta.unmatchedElements, 1);
+  assert.equal(general.body.meta.unmatchedElements, 2);
   const leaf = general.body.flat.find((item) => item.level === 3 && item.pathId === 'DEMO-01-01-01');
   assert.equal(leaf.bim, 12.5);
   assert.equal(leaf.elements, 1);
@@ -332,10 +368,69 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(elements.body.items[0].name, 'Демо-плита 1');
   assert.equal(elements.body.items[0].building, 'Корпус A');
 
+  const floorQuery = (building, floor, selected = setId) => new URLSearchParams({
+    building, floor, setIds: selected,
+  });
+  const roomPlan = `/reports/1/pages/premises/plan?${floorQuery('Корпус A', '2')}`;
+  const nativePlan = await call(roomPlan);
+  assert.equal(nativePlan.status, 200);
+  assert.deepEqual(nativePlan.body.items.map((item) => item.category), ['Помещение', 'Колонна']);
+  assert.equal(nativePlan.body.items[0].number, '201');
+  assert.equal(nativePlan.body.items[0].path.match(/ Z/g).length, 2);
+  assert.ok(nativePlan.body.warnings.some((warning) => warning.includes('боксам')));
+  const premises = await call(`/reports/1/pages/premises?setIds=${setId}`);
+  assert.equal(premises.body.rows[0].number, '201');
+  assert.equal(premises.body.rows[0].floor, '2');
+  const comparison = await call(`/reports/1/pages/comparison/plan?${floorQuery('Корпус A', '2')}`);
+  assert.deepEqual(comparison.body.items, nativePlan.body.items);
+  const doorPlan = await call(`/reports/1/pages/doors/plan?${floorQuery('Корпус B', '1')}`);
+  assert.equal(doorPlan.body.items[0].category, 'Дверь');
+  assert.equal(doorPlan.body.items[0].doorWidth, 1000);
+  assert.equal(doorPlan.body.items[0].open, true);
+  const excluded = await call(`/reports/1/pages/premises/plan?${floorQuery('Корпус A', '2', 9999)}`);
+  assert.deepEqual(excluded.body.items, []);
+
+  const exported = await fetch(`${base}/api/reports/1/export.xlsx`);
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get('content-type'), /spreadsheetml/);
+  const workbook = path.join(tempDir, 'report.xlsx');
+  fs.writeFileSync(workbook, Buffer.from(await exported.arrayBuffer()));
+  const exportedRooms = readXlsxSheet(workbook, { preferredSheets: ['Помещения'] });
+  assert.equal(exportedRooms.sheetName, 'Помещения');
+  assert.ok(exportedRooms.sheetNames.includes('Общее'));
+  assert.equal(exportedRooms.rows[1][2], '201');
+  assert.equal(exportedRooms.rows[1][5], 20);
+  const exportedModels = readXlsxSheet(workbook, { preferredSheets: ['Подключённые модели'] });
+  assert.equal(exportedModels.rows.length, 2);
+  assert.equal(exportedModels.rows[1][1], 'bimcontour');
+  assert.equal(exportedModels.rows[1][2], model.name);
+
+  await call('/sources/active', { method: 'PUT', body: { source: 'tangl' } });
+  const tanglReport = await call('/reports/1');
+  assert.deepEqual(tanglReport.body.sets.map((set) => set.model_id), ['newer', 'older']);
+  assert.deepEqual(tanglReport.body.report.settings.models.map((item) => item.modelId), ['newer', 'older']);
+  const leaked = await call(`/reports/1/report/general?sheet=general&setIds=${setId}`);
+  assert.equal(leaked.body.kpi.elements, 0);
+  const csvPlan = await call(roomPlan);
+  assert.equal(csvPlan.body.items[0].number, 'CSV-201');
+  assert.equal(csvPlan.body.items[0].path, 'M0,0 L20,0 L20,20 Z');
+  const csvPremises = await call('/reports/1/pages/premises');
+  assert.equal(csvPremises.body.rows[0].number, 'CSV-201');
+  await call('/sources/active', { method: 'PUT', body: { source: 'bimcontour' } });
+  assert.deepEqual((await call(roomPlan)).body.items, nativePlan.body.items);
+  const savedWhileInactive = await call('/reports/1/models', {
+    method: 'PUT', body: { source: 'tangl', models: ['newer'] },
+  });
+  assert.equal(savedWhileInactive.status, 200);
+  assert.deepEqual(savedWhileInactive.body.sets.map((set) => set.model_id), [storage.modelId]);
+  await call('/sources/active', { method: 'PUT', body: { source: 'tangl' } });
+  assert.deepEqual((await call('/reports/1')).body.sets.map((set) => set.model_id), ['newer']);
+  await call('/sources/active', { method: 'PUT', body: { source: 'bimcontour' } });
+
   // Viewer proxy returns stored geometry; Tangl viewer session rejects native versions.
   const geometry = await call(`/viewer/bimcontour/geometry?versionId=${storage.versionId}&offset=0&limit=5000`);
   assert.equal(geometry.status, 200);
-  assert.equal(geometry.body.total, 2);
+  assert.equal(geometry.body.total, 3);
   assert.equal(geometry.body.items[0].positions.length, 9);
   assert.deepEqual(geometry.body.items[1].bounds, { min: [0, 0, 0], max: [0.4, 0.4, 3] });
   const element = await call(`/viewer/bimcontour/element?versionId=${storage.versionId}&elNum=1`);

@@ -156,7 +156,15 @@ function buildDataset(dir, files, rawByFile, warnings) {
 
   const byCategory = {};
   for (const row of rows) byCategory[row.category] = (byCategory[row.category] || 0) + 1;
+  return {
+    ...indexPlanRows(rows, warnings),
+    dir,
+    files: sortedFiles,
+    counts: { total: rawTotal, rows: rows.length, byCategory, duplicatesRemoved },
+  };
+}
 
+export function indexPlanRows(rows, warnings) {
   const doorsByGuid = new Map();
   const doorRows = [];
   const rooms = [];
@@ -211,9 +219,7 @@ function buildDataset(dir, files, rawByFile, warnings) {
 
   return {
     available: true,
-    dir,
     warnings,
-    files: sortedFiles,
     rows,
     rooms,
     doorRows,
@@ -221,12 +227,6 @@ function buildDataset(dir, files, rawByFile, warnings) {
     plan,
     floorsDoors,
     floorsRooms,
-    counts: {
-      total: rawTotal,
-      rows: rows.length,
-      byCategory,
-      duplicatesRemoved,
-    },
   };
 }
 
