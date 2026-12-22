@@ -145,7 +145,7 @@ function finalizeNode(node, groups) {
       return left.label.localeCompare(right.label, 'ru')
     })
   }
-  const leafCount = node.children.reduce((sum, child) => sum + finalizeNode(child, groups), 0)
+  let leafCount = node.children.reduce((sum, child) => sum + finalizeNode(child, groups), 0)
   if (node.value) leafCount += 1
   delete node.childIndex
   return leafCount

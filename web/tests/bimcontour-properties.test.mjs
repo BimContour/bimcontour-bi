@@ -78,3 +78,16 @@ test('BimContour properties: path classification and scalar formatting', () => {
   assert.match(formatBimContourPropertyValue(12.5), /^12[.,]5$/)
   assert.equal(formatBimContourPropertyValue(null), '')
 })
+
+test('BimContour properties: scalar and nested group sharing a path token both survive', () => {
+  const tree = buildBimContourPropertyTree({
+    'Pars.Основа': 'значение',
+    'Pars.Основа.Pars.Отметка': '0',
+  })
+  const instanceRoot = tree.roots.find((node) => node.label === 'Параметры экземпляра')
+  const osnova = group(instanceRoot, 'Основа')
+  assert.equal(osnova.isGroup, true)
+  assert.equal(osnova.value, 'значение')
+  assert.equal(group(group(osnova, 'Pars'), 'Отметка').value, '0')
+  assert.equal(tree.leaves, 2)
+})
