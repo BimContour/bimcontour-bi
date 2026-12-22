@@ -13,6 +13,10 @@ export function fmtNumber(value, digits = 3) {
   })
 }
 
+export function formatDistance(metres) {
+  return metres < 1 ? `${fmtNumber(metres * 1000, 0)} мм` : `${fmtNumber(metres, 3)} м`
+}
+
 /** Целое число с разделителями разрядов. */
 export function fmtInt(value) {
   if (value === null || value === undefined || value === '') return '—'

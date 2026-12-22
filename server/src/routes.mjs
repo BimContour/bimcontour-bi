@@ -5,6 +5,7 @@ import { APP, PORT, TANGL, WEB_DIST, RAW_DIR } from './config.mjs';
 import * as db from './db.mjs';
 import * as dwh from './sources/dwh.mjs';
 import * as bimcontour from './sources/bimcontour.mjs';
+import { getBimContourViewerLevels } from './semantic/bimcontour-plan.mjs';
 import { getTokenInfo } from './token.mjs';
 import { fetchMetaModelsList } from './tangl.mjs';
 import { getColumnNames, buildColumnsPayload, clearColumnCache } from './catalog.mjs';
@@ -1337,6 +1338,19 @@ export async function registerRoutes(app) {
         throw notFound('version_not_found', `Версия BimContour не найдена: ${versionId}`);
       }
       throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен');
+    }
+  });
+
+  app.get('/api/viewer/bimcontour/levels', async (req) => {
+    const versionId = String(req.query?.versionId || '').trim();
+    if (!versionId) throw badRequest('bad_request', 'versionId обязателен');
+    try {
+      return { items: await getBimContourViewerLevels(versionId) };
+    } catch (e) {
+      if (e instanceof bimcontour.BimContourStorageError && e.extra?.status === 404) {
+        throw notFound('version_not_found', `Версия BimContour не найдена: ${versionId}`);
+      }
+      throw new ApiError(503, 'bimcontour_unavailable', e.message || 'Не удалось получить уровни BimContour');
     }
   });
 

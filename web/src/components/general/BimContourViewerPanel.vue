@@ -31,6 +31,7 @@ const props = defineProps({
 const emit = defineEmits(['element-select'])
 
 const nativeModels = computed(() => selectedSyncedModels().filter((model) => isNativeSet(model)))
+const versionIds = computed(() => nativeModels.value.map(({ versionId }) => versionId).filter(Boolean))
 const dataKey = computed(() => nativeModels.value
   .map((model) => `${model.setId ?? ''}:${model.versionId ?? ''}`)
   .join('|'))
@@ -292,6 +293,7 @@ function goModels() {
           <BimContourViewer
             ref="viewerRef"
             :items="visibleItems"
+            :version-ids="versionIds"
             :selection="selection"
             @select="onSelect"
             @ready="onReady"

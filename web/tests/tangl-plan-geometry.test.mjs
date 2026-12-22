@@ -5,7 +5,7 @@ import {
   Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Scene, Vector3,
 } from 'three'
 import { buildTanglPlan, indexTanglPlan } from '../src/components/semantic/tangl-plan-geometry.js'
-import { modelElementKey, normalizeRoomRow, planItemKey } from '../src/components/semantic/planUtils.js'
+import { modelElementKey, normalizeRoomRow, planItemKey, planLabelLines } from '../src/components/semantic/planUtils.js'
 import { roomFootprintGeometry } from '../src/components/bimcontour-viewer/core/room-footprints.js'
 
 test('Tangl plan uses scene levels, shared vertices, instance transforms and flat room meshes', () => {
@@ -40,6 +40,7 @@ test('Tangl plan uses scene levels, shared vertices, instance transforms and fla
     originalIndices: new Map(),
     models: new Map([['v', {
       geomNumber: 0,
+      grids: [{ name: 'A', verts: [0, 0, 4, 0] }, { name: 'A', verts: [4, 0, 0, 0] }],
       levels: [{ name: 'Уровень 1', absoluteElevation: 120 }, { name: 'Уровень 2', absoluteElevation: 123 }],
       elementDatas: new Map([
         [10000001, boundingBox([0, 0, -0.15], [4, 3, 0.15])],
@@ -51,9 +52,11 @@ test('Tangl plan uses scene levels, shared vertices, instance transforms and fla
   const data = indexTanglPlan(manager, [{
     versionId: 'v', modelName: 'Demo',
     items: [
-      { elNum: 1, category: 'Стена', floor: '1', building: 'A' },
-      { elNum: 2, category: 'Дверь', tanglGuid: 'door', building: 'A' },
-      { elNum: 3, category: 'Помещение', number: '101', building: '' },
+      { elNum: 1, category: 'Стена', floor: '1', building: 'A',
+        wallWidth: 300, wallDescription: 'Наружная стена', wallCode: '09.02.03' },
+      { elNum: 2, category: 'Дверь', tanglGuid: 'door', building: 'A',
+        doorRoomType: 'Вход', doorWidth: 1000, doorLength: 100 },
+      { elNum: 3, category: 'Помещение', number: '101', name: 'Холл', area: 16, building: '' },
     ],
   }])
   assert.deepEqual(data.floors, [{ building: 'A', floor: '1', rooms: 1, doors: 1 }])
@@ -61,13 +64,22 @@ test('Tangl plan uses scene levels, shared vertices, instance transforms and fla
   assert.equal(plan.geometrySource, 'tangl')
   assert.deepEqual(plan.warnings, [])
   assert.equal(plan.items.length, 3)
-  const doorPath = plan.items.find((item) => item.category === 'Дверь').path
-  assert.match(doorPath, /295\.00,165\.00/)
-  assert.match(doorPath, /305\.00,265\.00/)
+  assert.deepEqual(plan.axes, [{ name: 'A', path: 'M0.00,15.00 L400.00,15.00', ends: [[0, 15], [400, 15]] }])
+  const planDoor = plan.items.find((item) => item.category === 'Дверь')
+  assert.match(planDoor.path, /295\.00,165\.00/)
+  assert.match(planDoor.path, /305\.00,265\.00/)
+  assert.deepEqual(planLabelLines(planDoor), ['Вход', '2\u00a0000 × 1\u00a0000 мм', 'Длина 100 мм'])
+  const planWall = plan.items.find((item) => item.category === 'Стена')
+  assert.deepEqual(planLabelLines(planWall), ['Наружная стена', '3\u00a0000 × 300 мм'])
+  assert.deepEqual(planLabelLines({ ...planWall, wallCode: '09.02' }), planLabelLines(planWall))
+  assert.deepEqual(planLabelLines({ ...planWall, wallCode: '09.03' }), [])
+  assert.deepEqual(planLabelLines({ ...planWall, wallCode: null }), [])
   const roomPath = plan.items.find((item) => item.number === '101').path
   assert.equal((roomPath.match(/ Z/g) || []).length, 1)
   assert.equal((roomPath.match(/[ML]/g) || []).length, 4)
   const planRoom = plan.items.find((item) => item.number === '101')
+  assert.deepEqual(planRoom.labelPoint, [200, 315])
+  assert.deepEqual(planLabelLines(planRoom), ['Холл', '№ 101', '16 м²'])
   assert.equal(planItemKey(planRoom), modelElementKey({ modelVersionId: 'v', elNum: 3 }))
   assert.equal(planItemKey(planRoom), normalizeRoomRow({ modelVersionId: 'v', elNum: 3, number: '101' }).key)
   assert.equal(buildTanglPlan(data, 'A', 'Уровень 2'), null)

@@ -221,6 +221,7 @@ onMounted(loadVersions)
               ref="viewerRef"
               class="model-view__viewer"
               :items="geometryItems"
+              :version-ids="versionId ? [versionId] : []"
               :selection="selection"
               @select="onSelect"
             />

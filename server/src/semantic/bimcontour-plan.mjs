@@ -1,8 +1,13 @@
 import { meshSection } from '../../../shared/plan-section.mjs';
+import { layoutPlan } from '../../../shared/plan-layout.mjs';
 import { BUILDING_FIELD, FLOOR_FIELD } from '../config.mjs';
 import { ApiError } from '../errors.mjs';
 import { fetchTable, getGeometry } from '../sources/bimcontour.mjs';
-import { floorText, indexPlanRows, planNumber, ROOM_PURPOSE_FIELDS } from './model-plan-data.mjs';
+import {
+  DOOR_TYPE_FIELDS, HEIGHT_FIELDS, LENGTH_FIELDS, ROOM_PURPOSE_FIELDS, WALL_CODE_FIELDS, WALL_DESCRIPTION_FIELDS,
+  WALL_HEIGHT_FIELDS, WALL_WIDTH_FIELDS, WIDTH_FIELDS, floorText, indexPlanRows, planDimension, planDoorRoomType,
+  planNumber, planText,
+} from './model-plan-data.mjs';
 
 const CATEGORIES = { room: 'Помещение', door: 'Дверь', wall: 'Стена', window: 'Окно', column: 'Колонна' };
 const LEGACY_CATEGORIES = new Map([
@@ -16,10 +21,9 @@ const FIELDS = [
   'Pars.Уровень.Name', 'Pars.Level.Name', 'Pars.Базовый уровень.Name', 'Pars.Base Constraint.Name',
   'Plan.Kind', 'Plan.Level', 'Plan.Elevation', 'Plan.RoomBoundary', 'Plan.RoomNumber',
   'Plan.RoomName', 'Plan.RoomDepartment', 'Plan.RoomArea', 'Plan.DoorWidth', 'Plan.DoorHeight',
-  ...ROOM_PURPOSE_FIELDS,
-  'Pars.Ширина', 'Pars.Тип.Pars.Ширина', 'Pars.Высота', 'Pars.Тип.Pars.Высота',
-  'Pars.Width', 'Pars.Тип.Pars.Width', 'Pars.Height', 'Pars.Тип.Pars.Height',
-  "Pars['KS_Тип помещения']", 'Pars.KS_Тип помещения',
+  'Plan.DoorLength', 'Plan.WallHeight', 'Plan.WallWidth', 'Plan.GridCurves',
+  ...ROOM_PURPOSE_FIELDS, ...WALL_DESCRIPTION_FIELDS, ...WALL_CODE_FIELDS, ...WALL_HEIGHT_FIELDS, ...WALL_WIDTH_FIELDS,
+  ...LENGTH_FIELDS, ...DOOR_TYPE_FIELDS,
 ];
 const text = (value) => String(value ?? '').trim();
 const buildingFor = (row) => text(row[BUILDING_FIELD]) || text(row['Pars.KS_Номер корпуса']);
@@ -49,9 +53,22 @@ function storageError(error) {
   return new ApiError(503, 'bimcontour_plan_unavailable', `Не удалось получить данные плана из BimContour Storage: ${error.message}`);
 }
 
+export async function getBimContourViewerLevels(versionId) {
+  const rows = await versionTable(versionId);
+  const levels = new Map();
+  for (const row of rows) {
+    const name = levelFor(row);
+    const elevation = planNumber(row['Plan.Elevation']);
+    if (!name || elevation === null) continue;
+    levels.set(JSON.stringify([name, elevation]), { name, elevation });
+  }
+  return [...levels.values()].sort((a, b) => a.elevation - b.elevation || a.name.localeCompare(b.name, 'ru'));
+}
+
 export async function getBimContourPlanData(sets) {
   const versions = new Map(sets.map((set) => [set.version_id, set]));
   const rows = [];
+  const axes = [];
   try {
     for (const [versionId, set] of versions) {
       const source = await versionTable(versionId);
@@ -68,6 +85,16 @@ export async function getBimContourPlanData(sets) {
       }
       for (const row of source) {
         const kind = text(row['Plan.Kind']) || LEGACY_CATEGORIES.get(text(row.Category).toLowerCase());
+        if (kind === 'grid') {
+          const level = levelFor(row);
+          for (const building of buildingFor(row) ? [buildingFor(row)] : buildings.size ? buildings : [defaultBuilding]) {
+            const floor = level ? floorByLevel.get(JSON.stringify([building, level])) || floorText(level) : null;
+            for (const points of decodePaths(text(row['Plan.GridCurves']), 2)) {
+              axes.push({ versionId, building, floor, name: text(row.Name), points });
+            }
+          }
+          continue;
+        }
         const category = Object.hasOwn(CATEGORIES, kind) ? CATEGORIES[kind] : null;
         if (!category || !row.Guid) continue;
         const level = levelFor(row);
@@ -75,6 +102,7 @@ export async function getBimContourPlanData(sets) {
         const explicitFloor = floorFor(row);
         const floor = explicitFloor && explicitFloor !== '—'
           ? explicitFloor : floorByLevel.get(JSON.stringify([building, level])) || floorText(level);
+        const doorRoomType = kind === 'door' ? planDoorRoomType(row) : null;
         rows.push({
           kind, category, versionId, guid: String(row.Guid).toLowerCase(),
           setId: set.set_id, elNum: planNumber(row.ElNum),
@@ -86,11 +114,19 @@ export async function getBimContourPlanData(sets) {
           department: [...ROOM_PURPOSE_FIELDS, 'Plan.RoomDepartment'].map((field) => text(row[field]))
             .find((value) => value && value !== '—' && value !== '-') || '',
           area: planNumber(row['Plan.RoomArea']),
-          doorType: text(row["Pars['KS_Тип помещения']"] || row['Pars.KS_Тип помещения'] || row.Type),
-          doorWidth: planNumber(row['Plan.DoorWidth'] ?? row['Pars.Ширина'] ?? row['Pars.Тип.Pars.Ширина']
-            ?? row['Pars.Width'] ?? row['Pars.Тип.Pars.Width']),
-          doorHeight: planNumber(row['Plan.DoorHeight'] ?? row['Pars.Высота'] ?? row['Pars.Тип.Pars.Высота']
-            ?? row['Pars.Height'] ?? row['Pars.Тип.Pars.Height']),
+          ...(kind === 'door' ? {
+            doorRoomType,
+            doorType: doorRoomType || text(row.Type),
+            doorWidth: planDimension(row, ['Plan.DoorWidth', ...WIDTH_FIELDS]),
+            doorHeight: planDimension(row, ['Plan.DoorHeight', ...HEIGHT_FIELDS]),
+            doorLength: planDimension(row, ['Plan.DoorLength', ...LENGTH_FIELDS]),
+          } : {}),
+          ...(kind === 'wall' ? {
+            wallCode: planText(row, WALL_CODE_FIELDS),
+            wallDescription: planText(row, WALL_DESCRIPTION_FIELDS),
+            wallHeight: planDimension(row, ['Plan.WallHeight', ...WALL_HEIGHT_FIELDS]),
+            wallWidth: planDimension(row, ['Plan.WallWidth', ...WALL_WIDTH_FIELDS]),
+          } : {}),
         });
       }
     }
@@ -104,13 +140,12 @@ export async function getBimContourPlanData(sets) {
   } else if (!rows.some((row) => row.roomBoundary)) {
     warnings.push('В выбранных моделях BimContour отсутствуют контуры помещений. Обновите выгрузку из Revit.');
   }
-  return indexPlanRows(rows, warnings);
+  return { ...indexPlanRows(rows, warnings), axes };
 }
 
-function decodeBoundary(textValue) {
-  return textValue.split('|').filter(Boolean).map((loop) => loop.split(';').map((point) => point.split(',').map(Number)))
-    .filter((loop) => loop.length >= 3 && loop.every((point) => point.length === 2 && point.every(Number.isFinite)))
-    .map((points) => ({ points, closed: true }));
+function decodePaths(textValue, minPoints) {
+  return textValue.split('|').filter(Boolean).map((path) => path.split(';').map((point) => point.split(',').map(Number)))
+    .filter((path) => path.length >= minPoints && path.every((point) => point.length === 2 && point.every(Number.isFinite)));
 }
 
 function geometrySection(geometry, height, ownFloor) {
@@ -127,12 +162,14 @@ function geometrySection(geometry, height, ownFloor) {
     low = geometry.bounds?.min?.[2];
     high = geometry.bounds?.max?.[2];
   }
-  if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) return [];
+  if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) return null;
   const cut = height ?? (ownFloor ? Math.min(low + 1.2, (low + high) / 2) : null);
-  if (cut === null || cut < low || cut > high) return [];
-  if (hasMesh) return meshSection(positions, geometry.indices, cut);
+  if (cut === null || cut < low || cut > high) return null;
+  const heightMm = (high - low) * 1000;
+  if (hasMesh) return { paths: meshSection(positions, geometry.indices, cut), heightMm };
   const { min, max } = geometry.bounds;
-  return [{ points: [[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]], closed: true }];
+  const points = [[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]];
+  return { paths: [{ points, closed: true }], heightMm };
 }
 
 export async function buildBimContourSection(data, entry) {
@@ -144,7 +181,7 @@ export async function buildBimContourSection(data, entry) {
   const selectedVersions = new Set(entry.items.map((row) => row.versionId));
   for (const row of entry.items) {
     if (row.roomBoundary) {
-      const paths = decodeBoundary(row.roomBoundary);
+      const paths = decodePaths(row.roomBoundary, 3).map((points) => ({ points, closed: true }));
       if (paths.length) plotted.push({ row, paths });
     }
     if (row.elevation !== null && !heights.has(row.versionId)) heights.set(row.versionId, row.elevation + 1.20001);
@@ -162,11 +199,17 @@ export async function buildBimContourSection(data, entry) {
           const row = candidates.get(text(geometry.guid).toLowerCase());
           if (!row) continue;
           const height = heights.get(versionId) ?? null;
-          const paths = geometrySection(geometry, height, row.floor === entry.floor);
-          if (!paths.length) continue;
+          const section = geometrySection(geometry, height, row.floor === entry.floor);
+          if (!section?.paths.length) continue;
+          const { paths, heightMm } = section;
           boxes ||= !geometry.positions?.length;
           estimatedCut ||= height === null;
-          plotted.push({ row, paths });
+          plotted.push({ row: {
+            ...row,
+            ...(heightMm > 0 && row.kind === 'wall' && !row.wallHeight ? { wallHeight: heightMm } : {}),
+            ...(heightMm > 0 && row.kind === 'door' && !row.doorHeight ? { doorHeight: heightMm } : {}),
+            open: paths.some((path) => !path.closed),
+          }, paths });
         }
         offset += items.length;
         if (!items.length || offset >= total) break;
@@ -181,28 +224,6 @@ export async function buildBimContourSection(data, entry) {
     warnings.push('В выгрузке BimContour нет геометрии на выбранном уровне.');
     return { ...entry, items: [], width: 0, height: 0, warnings };
   }
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const { paths } of plotted) {
-    for (const { points } of paths) {
-      for (const [x, y] of points) {
-        minX = Math.min(minX, x);
-        maxX = Math.max(maxX, x);
-        minY = Math.min(minY, y);
-        maxY = Math.max(maxY, y);
-      }
-    }
-  }
-  const scale = 100; // Convert metres to SVG centimetres and invert the vertical axis below.
-  const items = plotted.map(({ row, paths }) => ({
-    ...row,
-    open: paths.some((path) => !path.closed),
-    path: paths.map(({ points, closed }) => points.map(([x, y], i) =>
-      `${i ? 'L' : 'M'}${((x - minX) * scale).toFixed(2)},${((maxY - y) * scale).toFixed(2)}`
-    ).join(' ') + (closed ? ' Z' : '')).join(' '),
-  }));
-  return { ...entry, items, width: Math.max(1, (maxX - minX) * scale),
-    height: Math.max(1, (maxY - minY) * scale), warnings };
+  const axes = data.axes.filter((axis) => axis.building === entry.building && (!axis.floor || axis.floor === entry.floor));
+  return { ...entry, ...layoutPlan(plotted, axes), warnings };
 }

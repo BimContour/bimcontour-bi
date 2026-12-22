@@ -49,7 +49,7 @@ async function startFakeStorage(rows, fields) {
     {
       id: versionId, versionIndex: 2, date: '2026-12-21T10:00:00.000Z', totalElementsCount: rows.length,
       status: 'completed', completedAt: '2026-12-21T10:00:00.000Z', elements: rows.length,
-      fields: fields.length, geometryElements: 3,
+      fields: fields.length, geometryElements: 4,
     },
     {
       id: 'bcv-33333333-3333-4333-8333-333333333333', versionIndex: 1, date: '2026-12-20T10:00:00.000Z',
@@ -65,7 +65,7 @@ async function startFakeStorage(rows, fields) {
   const geometry = {
     versionId,
     modelId,
-    total: 3,
+    total: 4,
     offset: 0,
     limit: 5000,
     items: [
@@ -75,6 +75,8 @@ async function startFakeStorage(rows, fields) {
         guid: rows[3].Guid, elNum: 4, name: rows[3].Name, category: rows[3].Category, triangles: 2,
         positions: [0, 0, 0, 1, 0, 0, 1, 0, 2, 0, 0, 2], indices: [0, 1, 2, 0, 2, 3],
       },
+      { guid: rows[6].Guid, elNum: 7, name: rows[6].Name, category: rows[6].Category,
+        triangles: 12, bounds: { min: [0, 0, 0], max: [5, 0.2, 3] } },
     ],
   };
   const server = http.createServer(async (req, res) => {
@@ -86,7 +88,7 @@ async function startFakeStorage(rows, fields) {
     if (req.method === 'GET' && url.pathname === '/api/summary') {
       return json(200, {
         name: 'BimContour Storage', models: 1, versions: 2, elements: rows.length * 2,
-        geometryElements: 3, uploading: 0, updatedAt: catalog.updatedAt,
+        geometryElements: 4, uploading: 0, updatedAt: catalog.updatedAt,
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/models') {
@@ -177,7 +179,8 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       Name: 'Демо-дверь 1', Category: 'Двери',
       [descriptionField]: 'DEMO_Дверной блок', 'Pars.Объем': '0.8', 'Pars.Площадь': '2.1',
       'Pars.ADSK_Количество': '1', 'Pars.KS_Описание': 'Учебная дверь', [buildingField]: 'Корпус B', [floorField]: '1',
-      'Plan.Kind': 'door', 'Plan.Elevation': 0, 'Plan.DoorWidth': '1000',
+      'Plan.Kind': 'door', 'Plan.Elevation': 0, 'Plan.DoorWidth': '1000', 'Plan.DoorHeight': '2100',
+      'Plan.DoorLength': '120', 'Pars.KS_Тип помещения': 'Техническое',
     }),
     row('11111111-1111-4111-8111-111111111105', 5, {
       Name: 'Демо-прочий элемент', Category: 'Обобщенные модели',
@@ -190,6 +193,16 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       'Plan.RoomNumber': '201', 'Plan.RoomName': 'Учебное помещение', 'Plan.RoomArea': 20,
       'Pars.KS_Назначение': 'МОП (ЛК)',
       'Plan.RoomBoundary': '0,0;5,0;5,4;0,4|1,1;2,1;2,2;1,2',
+    }),
+    row('11111111-1111-4111-8111-111111111107', 7, {
+      Name: 'Учебная стена', Category: 'Стены', [buildingField]: 'Корпус A', [floorField]: '2',
+      'Plan.Kind': 'wall', 'Plan.WallWidth': 200, 'Plan.Elevation': 0,
+      [descriptionField]: 'Стена наружная',
+      "Pars.Тип.Pars['Код по классификатору']": '09.02.03',
+    }),
+    row('11111111-1111-4111-8111-111111111108', 8, {
+      Name: 'А', Category: 'Оси', IsRef: 1, [buildingField]: 'Корпус A',
+      'Plan.Kind': 'grid', 'Plan.GridCurves': '-1,0;6,0', 'Plan.Level': 'Уровень 2',
     }),
   ];
   const fields = [...new Set(rows.flatMap((item) => Object.keys(item)).filter((key) => ![
@@ -288,7 +301,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(model.versionsCount, 2);
   assert.deepEqual(model.versions.map((item) => item.versionIndex), [2, 1]);
   assert.equal(model.latest.totalElementsCount, rows.length);
-  assert.equal(model.latest.geometryElements, 3);
+  assert.equal(model.latest.geometryElements, 4);
   assert.equal(model.synced, null);
 
   models = await call('/models?pageSize=1&search=демо');
@@ -323,7 +336,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(job?.state, 'done', JSON.stringify(job?.error || job?.log?.slice(-5)));
   const setId = job.result.sets[0].setId;
   assert.equal(job.result.sets[0].versionId, storage.versionId);
-  assert.equal(job.result.sets[0].elements, rows.length);
+  assert.equal(job.result.sets[0].elements, rows.length - 1);
   assert.ok(storage.tableRequests.length >= 1);
   assert.ok(storage.tableRequests[0].includes('Pars.Объем'));
 
@@ -362,7 +375,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
 
   const general = await call('/reports/1/report/general?sheet=general');
   assert.equal(general.status, 200);
-  assert.equal(general.body.kpi.elements, rows.length);
+  assert.equal(general.body.kpi.elements, rows.length - 1);
   assert.equal(general.body.kpi.typesWithData, 4);
   assert.equal(general.body.kpi.volume, 16.75);
   assert.equal(general.body.kpi.area, 6.5);
@@ -381,7 +394,8 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   const roomPlan = `/reports/1/pages/premises/plan?${floorQuery('Корпус A', '2')}`;
   const nativePlan = await call(roomPlan);
   assert.equal(nativePlan.status, 200);
-  assert.deepEqual(nativePlan.body.items.map((item) => item.category), ['Помещение', 'Колонна']);
+  assert.deepEqual(nativePlan.body.items.map((item) => item.category), ['Помещение', 'Колонна', 'Стена']);
+  assert.deepEqual(nativePlan.body.axes, [{ name: 'А', path: 'M0.00,400.00 L700.00,400.00', ends: [[0, 400], [700, 400]] }]);
   assert.equal(nativePlan.body.items[0].number, '201');
   assert.equal(nativePlan.body.items[0].department, 'МОП (ЛК)');
   assert.equal(nativePlan.body.items[0].fill, '#D0526D');
@@ -389,6 +403,11 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(nativePlan.body.items[0].modelVersionId, storage.versionId);
   assert.equal(nativePlan.body.items[0].elNum, 6);
   assert.equal(nativePlan.body.items[0].path.match(/ Z/g).length, 2);
+  assert.ok(nativePlan.body.items[0].labelPoint.every(Number.isFinite));
+  assert.equal(nativePlan.body.items[2].wallHeight, 3000);
+  assert.equal(nativePlan.body.items[2].wallWidth, 200);
+  assert.equal(nativePlan.body.items[2].wallDescription, 'Стена наружная');
+  assert.equal(nativePlan.body.items[2].wallCode, '09.02.03');
   assert.ok(nativePlan.body.warnings.some((warning) => warning.includes('боксам')));
   const premises = await call(`/reports/1/pages/premises?setIds=${setId}`);
   assert.equal(premises.body.rows[0].number, '201');
@@ -401,6 +420,10 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   const doorPlan = await call(`/reports/1/pages/doors/plan?${floorQuery('Корпус B', '1')}`);
   assert.equal(doorPlan.body.items[0].category, 'Дверь');
   assert.equal(doorPlan.body.items[0].doorWidth, 1000);
+  assert.equal(doorPlan.body.items[0].doorHeight, 2100);
+  assert.equal(doorPlan.body.items[0].doorLength, 120);
+  assert.equal(doorPlan.body.items[0].doorRoomType, 'Техническое');
+  assert.deepEqual(doorPlan.body.axes, []);
   assert.equal(doorPlan.body.items[0].open, true);
   const excluded = await call(`/reports/1/pages/premises/plan?${floorQuery('Корпус A', '2', 9999)}`);
   assert.deepEqual(excluded.body.items, []);
@@ -454,9 +477,12 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   // Viewer proxy returns stored geometry; Tangl viewer session rejects native versions.
   const geometry = await call(`/viewer/bimcontour/geometry?versionId=${storage.versionId}&offset=0&limit=5000`);
   assert.equal(geometry.status, 200);
-  assert.equal(geometry.body.total, 3);
+  assert.equal(geometry.body.total, 4);
   assert.equal(geometry.body.items[0].positions.length, 9);
   assert.deepEqual(geometry.body.items[1].bounds, { min: [0, 0, 0], max: [0.4, 0.4, 3] });
+  const levels = await call(`/viewer/bimcontour/levels?versionId=${storage.versionId}`);
+  assert.equal(levels.status, 200);
+  assert.deepEqual(levels.body.items, [{ name: 'Уровень 2', elevation: 0 }]);
   const element = await call(`/viewer/bimcontour/element?versionId=${storage.versionId}&elNum=1`);
   assert.equal(element.status, 200);
   assert.equal(element.body.guid, rows[0].Guid);

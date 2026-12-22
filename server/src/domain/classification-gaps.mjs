@@ -28,6 +28,7 @@ export const CLASSIFICATION_GAP_COLUMN_LABEL = 'Не хватает';
 
 /** Канонический параметр классификации. */
 export const DESCRIPTION_FIELD = "Pars.Тип.Pars['Описание по классификатору']";
+export const CLASSIFIER_CODE_FIELD = "Pars.Тип.Pars['Код по классификатору']";
 
 /**
  * Параметры, которые относятся к классификации элемента (а не к расчёту объёма).
@@ -36,7 +37,7 @@ export const DESCRIPTION_FIELD = "Pars.Тип.Pars['Описание по кла
 export const CLASSIFICATION_FIELDS = [
   'Category',
   DESCRIPTION_FIELD,
-  "Pars.Тип.Pars['Код по классификатору']",
+  CLASSIFIER_CODE_FIELD,
   'Pars.KS_Описание',
   'Pars.KS_Назначение',
   "Pars['KS_Подземная часть (0 или 1)']",

@@ -95,6 +95,7 @@ export const api = {
 
   viewerSession: (versionId) => call('viewerSession', [versionId]),
   bimcontourGeometry: (params) => call('bimcontourGeometry', [params]),
+  bimcontourLevels: (versionId) => call('bimcontourLevels', [versionId]),
   bimcontourElement: (params) => call('bimcontourElement', [params]),
 }
 

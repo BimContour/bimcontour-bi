@@ -1415,6 +1415,7 @@ function buildPlanPayload(entry, modelData) {
     const item = {
       category: row.category,
       path: row.path,
+      labelPoint: row.labelPoint,
       fill: null,
       stroke: PLAN_STROKES[row.category] || '#9ca3af',
       label: null,
@@ -1440,8 +1441,15 @@ function buildPlanPayload(entry, modelData) {
       item.fill = doorColor(row.doorType, doorColorLookup);
       item.label = row.doorType || null;
       item.doorType = row.doorType || null;
+      item.doorRoomType = row.doorRoomType || null;
       item.doorHeight = row.doorHeight;
       item.doorWidth = row.doorWidth;
+      item.doorLength = row.doorLength;
+    } else if (row.category === 'Стена') {
+      item.wallCode = row.wallCode || null;
+      item.wallDescription = row.wallDescription || null;
+      item.wallHeight = row.wallHeight;
+      item.wallWidth = row.wallWidth;
     }
     return item;
   });
@@ -1452,6 +1460,7 @@ function buildPlanPayload(entry, modelData) {
     width: entry.width ?? 0,
     height: entry.height ?? 0,
     items,
+    axes: entry.axes || [],
     legend,
     warnings: [...(entry.warnings || modelData.warnings || [])],
   };

@@ -23,7 +23,7 @@ import { getReportProductExplicationPath } from './report-sources.mjs';
 import { productExplicationSignature } from './semantic/product-explication.mjs';
 
 /** Версия схемы хэша: увеличивать при изменении состава данных в dataVersion. */
-const DATA_VERSION_SCHEMA = 6;
+const DATA_VERSION_SCHEMA = 9;
 
 /** Лимиты серверного кэша. */
 const CACHE_MAX_BYTES = 64 * 1024 * 1024;

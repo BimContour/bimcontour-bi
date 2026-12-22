@@ -249,6 +249,27 @@ export function resolvePlanSelection(buildings = [], floors = [], current = {}) 
 }
 
 /** Текстовая подпись элемента плана для строки статуса/подсказки. */
+const dimension = (value) => Number(value) > 0 ? fmtNumber(Number(value), 0) : ''
+const dimensions = (height, width) => {
+  const h = dimension(height)
+  const w = dimension(width)
+  return h && w ? `${h} × ${w} мм` : [h && `В ${h} мм`, w && `Ш ${w} мм`].filter(Boolean).join(' · ')
+}
+const wallLabelLines = (item) => [item.wallDescription, dimensions(item.wallHeight, item.wallWidth)].filter(Boolean)
+
+export function planLabelLines(item) {
+  if (item.category === 'Помещение') {
+    const area = item.area == null || item.area === '' ? '' : `${fmtNumber(item.area, 2)} м²`
+    return [item.name, item.number && `№ ${item.number}`, area].filter(Boolean)
+  }
+  if (item.category === 'Дверь') {
+    const length = dimension(item.doorLength)
+    return [item.doorRoomType, dimensions(item.doorHeight, item.doorWidth), length && `Длина ${length} мм`].filter(Boolean)
+  }
+  if (item.category === 'Стена' && item.wallCode?.includes('09.02')) return wallLabelLines(item)
+  return []
+}
+
 export function planItemInfo(item) {
   if (!item || typeof item !== 'object') return ''
   const category = String(item.category ?? '').trim()
@@ -263,13 +284,8 @@ export function planItemInfo(item) {
     return parts.join(' · ')
   }
   if (category === 'Дверь') {
-    const parts = ['Дверь']
-    if (item.doorType) parts.push(item.doorType)
-    const height = item.doorHeight
-    const width = item.doorWidth
-    if (height || width) parts.push(`${height ?? '—'}×${width ?? '—'}`)
-    if (item.label && !item.doorType) parts.push(item.label)
-    return parts.join(' · ')
+    return ['Дверь', !item.doorRoomType && (item.doorType || item.label), ...planLabelLines(item)].filter(Boolean).join(' · ')
   }
+  if (category === 'Стена') return ['Стена', ...wallLabelLines(item)].join(' · ')
   return [category || 'Элемент', item.label || item.name || ''].filter(Boolean).join(' · ')
 }

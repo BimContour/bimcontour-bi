@@ -502,6 +502,7 @@ export const api = {
     request(`/viewer/session${qs({ versionId })}`, { timeout: 30000 }),
   bimcontourGeometry: ({ versionId, offset = 0, limit = 2000 } = {}) =>
     request(`/viewer/bimcontour/geometry${qs({ versionId, offset, limit })}`, { timeout: 120000 }),
+  bimcontourLevels: (versionId) => request(`/viewer/bimcontour/levels${qs({ versionId })}`),
   bimcontourElement: ({ versionId, guid, elNum } = {}) =>
     request(`/viewer/bimcontour/element${qs({ versionId, guid, elNum })}`, { timeout: 30000 }),
 }

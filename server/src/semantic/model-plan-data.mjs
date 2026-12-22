@@ -1,5 +1,26 @@
+import { CLASSIFIER_CODE_FIELD, DESCRIPTION_FIELD } from '../domain/classification-gaps.mjs';
+
 export const ROOM_PURPOSE_FIELDS = [
   'Pars.KS_Назначение', 'Pars.Назначение', 'Pars.Department', 'Pars.Отдел',
+];
+export const DOOR_TYPE_FIELDS = [
+  "Pars['KS_Тип помещения']", 'Pars.KS_Тип помещения',
+  "Pars.Тип.Pars['KS_Тип помещения']", 'Pars.Тип.Pars.KS_Тип помещения',
+];
+export const LENGTH_FIELDS = ['Pars.Длина', 'Pars.Length', 'Pars.Тип.Pars.Длина', 'Pars.Тип.Pars.Length'];
+export const HEIGHT_FIELDS = ['Pars.Высота', 'Pars.Тип.Pars.Высота', 'Pars.Height', 'Pars.Тип.Pars.Height'];
+export const WIDTH_FIELDS = ['Pars.Ширина', 'Pars.Тип.Pars.Ширина', 'Pars.Width', 'Pars.Тип.Pars.Width'];
+export const WALL_HEIGHT_FIELDS = ['Pars.Неприсоединенная высота', 'Pars.Неприсоединённая высота',
+  'Pars.Unconnected Height', ...HEIGHT_FIELDS];
+export const WALL_WIDTH_FIELDS = ['Pars.Толщина', 'Pars.Тип.Pars.Толщина',
+  'Pars.Thickness', 'Pars.Тип.Pars.Thickness', ...WIDTH_FIELDS];
+export const WALL_DESCRIPTION_FIELDS = [
+  DESCRIPTION_FIELD, "Pars['Описание по классификатору']",
+  'Pars.Тип.Pars.Описание по классификатору', 'Pars.Описание по классификатору',
+];
+export const WALL_CODE_FIELDS = [
+  CLASSIFIER_CODE_FIELD, "Pars['Код по классификатору']",
+  'Pars.Тип.Pars.Код по классификатору', 'Pars.Код по классификатору',
 ];
 
 export function planNumber(value) {
@@ -7,6 +28,23 @@ export function planNumber(value) {
   if (!/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(text)) return null;
   const number = Number(text);
   return Number.isFinite(number) ? number : null;
+}
+
+export function planDimension(row, fields) {
+  for (const field of fields) {
+    const value = planNumber(row[field]);
+    if (value > 0) return value;
+  }
+  return null;
+}
+
+export function planDoorRoomType(row) {
+  return planText(row, DOOR_TYPE_FIELDS);
+}
+
+export function planText(row, fields) {
+  return fields.map((field) => String(row[field] ?? '').trim())
+    .find((value) => value && value !== '—' && value !== '-') || '';
 }
 
 export function floorText(value) {

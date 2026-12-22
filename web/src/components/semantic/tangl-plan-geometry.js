@@ -1,5 +1,6 @@
 import { Matrix4, Vector3 } from 'three'
 import { meshSection, stitchPlanSegments } from '../../../../shared/plan-section.mjs'
+import { layoutPlan } from '../../../../shared/plan-layout.mjs'
 import { normalizeFloor } from './planUtils.js'
 
 const MODEL_OFFSET = 10_000_000
@@ -16,6 +17,7 @@ function datumAt(levels, bottom) {
 export function indexTanglPlan(manager, models) {
   const rows = new Map()
   const groups = new Map()
+  const axesByBuilding = new Map()
   const originY = manager.getGlobalOrigin().y
   for (const model of models) {
     const sceneModel = manager.models.get(model.versionId)
@@ -54,13 +56,24 @@ export function indexTanglPlan(manager, models) {
       if (!groups.has(key)) groups.set(key, { building: row.building, floor, items: [] })
       groups.get(key).items.push(row)
     }
+    const axes = (sceneModel.grids || []).filter(({ verts }) => Array.isArray(verts) && verts.length % 2 === 0)
+      .map(({ name, verts }) => {
+        const points = []
+        // The SDK exposes grid vertices as viewer-space X/Z pairs.
+        for (let i = 0; i < verts.length; i += 2) points.push([verts[i], -verts[i + 1]])
+        return { name, points }
+      })
+    for (const building of new Set(candidates.map((row) => row.building))) {
+      if (!axesByBuilding.has(building)) axesByBuilding.set(building, [])
+      axesByBuilding.get(building).push(...axes)
+    }
   }
   const floors = [...groups.values()].map(({ building, floor, items }) => ({
     building, floor, rooms: items.filter((row) => row.category === 'Помещение').length,
     doors: items.filter((row) => row.category === 'Дверь').length,
   })).sort((a, b) => a.building.localeCompare(b.building, 'ru', { numeric: true })
     || a.floor.localeCompare(b.floor, 'ru', { numeric: true }))
-  return { manager, rows, groups, floors }
+  return { manager, rows, groups, floors, axesByBuilding }
 }
 
 function copyTriangle(position, indices, offset, transform, point, target) {
@@ -169,39 +182,22 @@ export function buildTanglPlan(data, building, floor) {
   for (const [id, positions] of collectTanglTriangles(data.manager, candidates)) {
     const { row, height, flat } = candidates.get(id)
     const paths = flat ? flatRoomOutline(positions) : meshSection(positions, null, height)
-    if (paths.length) drawn.push({ row, paths })
+    if (!paths.length) continue
+    const { box, sceneElNum, versionId, level, levelName, guid, elementId, ...item } = row
+    const heightMm = (box.max.y - box.min.y) * 1000
+    drawn.push({ row: {
+      ...item, id: sceneElNum, modelVersionId: versionId,
+      doorHeight: row.category === 'Дверь' ? row.doorHeight ?? heightMm : null,
+      wallHeight: row.category === 'Стена' ? row.wallHeight ?? heightMm : null,
+      label: row.number || row.doorType || row.name,
+      open: paths.every((path) => !path.closed),
+    }, paths })
   }
   if (!drawn.length) return null
 
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  for (const { paths } of drawn) {
-    for (const { points } of paths) {
-      for (const [x, y] of points) {
-        minX = Math.min(minX, x)
-        maxX = Math.max(maxX, x)
-        minY = Math.min(minY, y)
-        maxY = Math.max(maxY, y)
-      }
-    }
-  }
-  const scale = 100
-  const items = drawn.map(({ row, paths }) => ({
-    id: row.sceneElNum, modelVersionId: row.versionId, elNum: row.elNum, setId: row.setId,
-    building: row.building, floor: row.floor, category: row.category, tanglGuid: row.tanglGuid, name: row.name,
-    number: row.number, department: row.department, area: row.area, fill: row.fill, stroke: row.stroke,
-    doorType: row.doorType, doorWidth: row.doorWidth, doorHeight: row.doorHeight,
-    label: row.number || row.doorType || row.name,
-    open: paths.every((path) => !path.closed),
-    path: paths.map(({ points, closed }) => points.map(([x, y], i) =>
-      `${i ? 'L' : 'M'}${((x - minX) * scale).toFixed(2)},${((maxY - y) * scale).toFixed(2)}`,
-    ).join(' ') + (closed ? ' Z' : '')).join(' '),
-  }))
   return {
-    building, floor, items, geometrySource: 'tangl',
-    width: Math.max(1, (maxX - minX) * scale), height: Math.max(1, (maxY - minY) * scale),
+    building, floor, geometrySource: 'tangl',
+    ...layoutPlan(drawn, data.axesByBuilding.get(building) || []),
     warnings: estimated ? ['Для части элементов отметка среза рассчитана по габаритам.'] : [],
   }
 }
