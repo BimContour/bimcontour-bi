@@ -63,7 +63,8 @@ HTTP-клиент, своего хранилища выгрузок и приё�
 | GET / PUT | `/reports/:reportId` | Детали и настройки отчёта |
 | POST | `/reports/:reportId/recalculate` | Пересчитать совпадения по текущим позициям и снимку |
 | POST | `/reports/:reportId/refresh` | Обновить снимок данных моделей отчёта |
-| PUT | `/reports/:reportId/models` | Выбрать модели отчёта |
+| PUT | `/reports/:reportId/models` | Выбрать модели активного источника или источника из поля `source` |
+| GET | `/reports/:reportId/export.xlsx` | Скачать таблицы отчёта по моделям активного источника |
 | POST / PUT / DELETE | `/reports/:reportId/sheets…` | Управление листами отчёта |
 | GET / POST | `/reports/:reportId/versions` | История версий / сохранить версию вручную |
 | GET | `/reports/:reportId/versions/:versionIndex` | Детали версии |
