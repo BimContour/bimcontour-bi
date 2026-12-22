@@ -7,9 +7,10 @@
  * предупреждения/пусто/ошибка. Клик по помещению/двери эмитит `select` (или null по пустому месту).
  * Колесо мыши / кнопки меняют масштаб, левая кнопка мыши перемещает увеличенный план.
  */
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 
 import { api } from '@/api'
+import { apiState } from '@/api/state'
 import { appState } from '@/stores/app'
 import { getCachedReport, putCachedReport } from '@/utils/reportCache'
 import {
@@ -81,12 +82,72 @@ let previousBodyCursor = ''
 let previousBodyUserSelect = ''
 
 const planSource = computed(() => appState.status?.activeSource === 'bimcontour' ? 'bimcontour' : 'tangl')
+const active = ref(true)
+const modelScene = shallowRef(null)
+const modelLoading = ref(false)
+const modelError = ref('')
+const modelRetry = ref(0)
+const modelKey = computed(() => (
+  active.value && apiState.mode === 'live' && appState.status?.activeSource === 'tangl'
+    && props.reportId && props.setIds
+    ? JSON.stringify([props.reportId, props.setIds, appState.reportDataVersion || '', modelRetry.value])
+    : ''
+))
+const modelContours = computed(() => planSource.value === 'bimcontour' || plan.value?.geometrySource === 'tangl')
+const availableFloors = computed(() => {
+  const floors = new Map()
+  for (const entry of [...(modelScene.value?.floors || []), ...props.floors]) {
+    const key = JSON.stringify([entry.building, normalizeFloor(entry.floor)])
+    if (!floors.has(key)) floors.set(key, entry)
+  }
+  return [...floors.values()]
+})
+
+watch(modelKey, async (key, _, onCleanup) => {
+  let cancelled = false
+  let release
+  onCleanup(() => {
+    cancelled = true
+    release?.()
+  })
+  modelScene.value = null
+  modelError.value = ''
+  modelLoading.value = Boolean(key)
+  if (!key) return
+  const [reportId, setIds, dataVersion] = JSON.parse(key)
+  try {
+    const { acquireTanglPlan } = await import('./tangl-plan.js')
+    if (cancelled) return
+    const lease = acquireTanglPlan(reportId, setIds, dataVersion)
+    release = lease.release
+    const scene = await lease.result
+    if (cancelled) return
+    modelScene.value = scene
+    const first = scene?.floors[0]
+    if (first && !availableFloors.value.some((entry) => (
+      entry.building === props.building && normalizeFloor(entry.floor) === normalizeFloor(props.floor)
+    ))) {
+      emit('update:building', first.building)
+      emit('update:floor', first.floor)
+    }
+  } catch (error) {
+    if (!cancelled) modelError.value = error?.message || 'Не удалось загрузить модель Tangl.'
+  } finally {
+    if (!cancelled) modelLoading.value = false
+  }
+}, { immediate: true })
+
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
+
 const requestKey = computed(() =>
   [
     props.reportId ?? '',
     props.page || '',
     planSource.value,
     props.setIds || '',
+    modelKey.value,
+    modelLoading.value,
     String(props.building || ''),
     normalizeFloor(props.floor),
     // dataVersion меняется при обновлении Revit CSV/отчёта — план перечитывается,
@@ -96,9 +157,7 @@ const requestKey = computed(() =>
 )
 
 const buildingOptions = computed(() => {
-  const list = Array.isArray(props.buildings) && props.buildings.length
-    ? props.buildings.slice()
-    : [...new Set((props.floors || []).map((item) => item?.building).filter(Boolean))]
+  const list = [...new Set([...props.buildings, ...availableFloors.value.map((item) => item.building)].filter(Boolean))]
   const current = String(props.building || '')
   if (current && !list.includes(current)) list.unshift(current)
   return list
@@ -107,7 +166,7 @@ const buildingOptions = computed(() => {
 const floorOptions = computed(() => {
   const currentBuilding = String(props.building || '')
   const current = normalizeFloor(props.floor)
-  const options = (props.floors || [])
+  const options = availableFloors.value
     .filter((item) => item && String(item.building || '') === currentBuilding)
     .map((item) => ({
       value: normalizeFloor(item.floor),
@@ -121,7 +180,7 @@ const floorOptions = computed(() => {
 
 function onBuildingChange(event) {
   const next = String(event.target.value || '')
-  const firstFloor = (props.floors || []).find((item) => item && String(item.building || '') === next)
+  const firstFloor = availableFloors.value.find((item) => String(item.building || '') === next)
   emit('update:building', next)
   emit('update:floor', firstFloor ? normalizeFloor(firstFloor.floor) : '')
 }
@@ -137,6 +196,11 @@ async function loadPlan() {
   const source = planSource.value
   const building = String(props.building || '')
   const floor = normalizeFloor(props.floor)
+  if (!active.value || modelLoading.value) {
+    plan.value = null
+    loading.value = modelLoading.value
+    return
+  }
   // Новый корпус/этаж — показываем план целиком (масштаб и прокрутка сбрасываются).
   stopPan()
   zoomIndex.value = 0
@@ -158,7 +222,7 @@ async function loadPlan() {
     source === 'bimcontour' ? props.setIds : ''])
   /* Клиентский кэш плана: версия данных включает подпись Revit CSV, поэтому
      обновлённая выгрузка/пересчёт отчёта дают промах, а F5 — попадание. */
-  if (dataVersion) {
+  if (dataVersion && source === 'bimcontour') {
     const cached = await getCachedReport(cacheKey, dataVersion)
     if (seq !== loadSeq.value) return
     if (cached && (appState.reportDataVersion || '') === dataVersion) {
@@ -175,18 +239,32 @@ async function loadPlan() {
   plan.value = null
   hoveredKey.value = ''
   try {
-    const result = await api.reportPlan({
-      reportId,
-      page,
-      setIds: props.setIds || undefined,
-      building,
-      floor,
-    })
+    let modelPlan
+    try {
+      modelPlan = modelScene.value?.plan(building, floor)
+    } catch (error) {
+      modelError.value = error?.message || 'Не удалось построить срез Tangl.'
+    }
+    const expected = page === 'doors' ? 'Дверь' : 'Помещение'
+    let result = modelPlan
+    if (!modelPlan?.items.some((item) => item.category === expected)) {
+      const csv = await api.reportPlan({ reportId, page, setIds: props.setIds || undefined, building, floor })
+        .catch((error) => { if (!modelPlan) throw error; return null })
+      if (csv?.items?.some((item) => item.path) && (!modelPlan || csv.items.some((item) => item.category === expected && item.path))) {
+        result = modelKey.value
+          ? { ...csv, warnings: [...(csv.warnings || []), modelError.value || `В геометрии Tangl нет элементов категории «${expected}». Показан план из Revit CSV.`] }
+          : csv
+      } else if (modelPlan) {
+        result = { ...modelPlan, warnings: [...modelPlan.warnings, `В геометрии Tangl нет элементов категории «${expected}».`] }
+      } else {
+        result = csv
+      }
+    }
     if (seq !== loadSeq.value) return
     plan.value = result && typeof result === 'object' ? result : null
     /* В кэш пишем исходный ответ, а не reactive-прокси plan.value: IndexedDB
        не умеет structured clone прокси (DataCloneError). */
-    if (dataVersion && plan.value && (appState.reportDataVersion || '') === dataVersion) {
+    if (source === 'bimcontour' && dataVersion && plan.value && (appState.reportDataVersion || '') === dataVersion) {
       putCachedReport(cacheKey, dataVersion, result)
     }
     nextTick(() => {
@@ -507,8 +585,7 @@ onBeforeUnmount(stopPan)
 /* легенда и предупреждения                                          */
 /* ---------------------------------------------------------------- */
 const planWarnings = computed(() => {
-  const list = plan.value?.warnings
-  return (Array.isArray(list) ? list : []).map((text) => String(text ?? '').trim()).filter(Boolean)
+  return [...new Set([modelError.value, ...(plan.value?.warnings || [])].map((text) => String(text ?? '').trim()).filter(Boolean))]
 })
 
 function legendLabel(entry) {
@@ -571,7 +648,8 @@ const emptyText = computed(() => {
 })
 
 function retry() {
-  loadPlan()
+  if (modelError.value) modelRetry.value++
+  else loadPlan()
 }
 </script>
 
@@ -648,6 +726,7 @@ function retry() {
           <div class="floor-plan__canvas" :style="canvasStyle">
             <svg
               class="floor-plan__svg"
+              :data-geometry-source="plan?.geometrySource || (planSource === 'bimcontour' ? 'bimcontour' : 'revit-csv')"
               :viewBox="viewBox"
               preserveAspectRatio="xMidYMid meet"
               role="img"
@@ -658,12 +737,12 @@ function retry() {
           <path
             v-for="item in rooms"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path]"
+            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--room floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
             :fill="item.raw.fill || ROOM_DEFAULT_FILL"
-            :fill-rule="planSource === 'bimcontour' ? 'evenodd' : undefined"
+            :fill-rule="modelContours ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 0.72 : 0.48"
             :stroke="item.raw.stroke || '#8a8f98'"
             stroke-width="0.7"
@@ -692,11 +771,11 @@ function retry() {
           <path
             v-for="item in walls"
             :key="item.key"
-            v-memo="[item.key, item.raw.path, item.raw.open, planSource]"
+            v-memo="[item.key, item.raw.path, item.raw.open, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--wall"
             :fill="item.raw.open ? 'none' : '#c9c7c4'"
-            :fill-rule="planSource === 'bimcontour' ? 'evenodd' : undefined"
+            :fill-rule="modelContours ? 'evenodd' : undefined"
             fill-opacity="0.62"
             :stroke="item.raw.open ? item.raw.stroke : 'none'"
             stroke-width="1"
@@ -726,12 +805,12 @@ function retry() {
           <path
             v-for="item in doors"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, planSource]"
+            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--door floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
             :fill="item.raw.open ? 'none' : (item.raw.fill || DOOR_DEFAULT_FILL)"
-            :fill-rule="planSource === 'bimcontour' ? 'evenodd' : undefined"
+            :fill-rule="modelContours ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 1 : 0.92"
             :stroke="item.raw.stroke || '#5a5a5a'"
             stroke-width="0.5"

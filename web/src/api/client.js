@@ -505,6 +505,8 @@ export const api = {
         }),
       { timeout: 180000 },
     ),
+  tanglPlanElements: ({ reportId, setIds }) =>
+    request(`/reports/${encodeURIComponent(reportId)}/tangl-plan-elements` + qs({ setIds })),
 
   /* --- вьюер --- */
   viewerSession: (versionId) =>

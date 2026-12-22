@@ -2093,6 +2093,8 @@ export const mockApi = {
       return { items: [], total: 0, select: select || {} }
     }, 80),
 
+  tanglPlanElements: () => Promise.resolve({ models: [] }),
+
   reportPlan: ({ page, building = '', floor = '' } = {}) =>
     respond(() => {
       if (page !== 'premises' && page !== 'doors' && page !== 'comparison') {

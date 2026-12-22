@@ -1645,6 +1645,60 @@ export function getSemanticPagePlan({ reportId, page, building, floor, setIds, s
   return getPlan({ page, building, floor, reportId, setIds, source });
 }
 
+const TANGL_PLAN_CATEGORIES = new Map([
+  ['помещения', 'Помещение'], ['помещение', 'Помещение'], ['rooms', 'Помещение'], ['ifcspace', 'Помещение'],
+  ['стены', 'Стена'], ['стена', 'Стена'], ['walls', 'Стена'], ['ifcwall', 'Стена'], ['ifcwallstandardcase', 'Стена'],
+  ['двери', 'Дверь'], ['дверь', 'Дверь'], ['doors', 'Дверь'], ['ifcdoor', 'Дверь'],
+  ['окна', 'Окно'], ['окно', 'Окно'], ['windows', 'Окно'], ['ifcwindow', 'Окно'],
+  ['колонны', 'Колонна'], ['несущие колонны', 'Колонна'], ['columns', 'Колонна'],
+  ['structural columns', 'Колонна'], ['ifccolumn', 'Колонна'],
+]);
+
+export function getTanglPlanElements({ reportId, setIds }) {
+  const sets = getActiveSets(reportId, setIds, 'tangl').filter((set) => set.source === 'tangl');
+  const rooms = roomColorMap();
+  const doors = doorColorMap();
+  const query = db.getDb().prepare(`
+    SELECT el_num, element_guid, guid, name, type, category, building, floor, data_json FROM elements
+    WHERE set_id = ? AND COALESCE(is_ref, 0) = 0 AND el_num IS NOT NULL
+  `);
+  return {
+    models: sets.map((set) => {
+      const items = [];
+      for (const row of query.iterate(set.set_id)) {
+        const category = TANGL_PLAN_CATEGORIES.get(trimText(row.category).toLowerCase());
+        if (!category) continue;
+        const data = parseData(row.data_json);
+        const department = trimText(data['Pars.Назначение'] || data['Pars.Department']);
+        const doorType = trimText(data["Pars['KS_Тип помещения']"] || row.type);
+        items.push({
+          elNum: row.el_num,
+          guid: row.guid,
+          tanglGuid: row.element_guid || row.guid,
+          category,
+          name: row.name,
+          building: row.building || '',
+          floor: floorText(row.floor),
+          level: trimText(data['Level.Name'] || data['Pars.Уровень'] || data['Pars.Level']),
+          stroke: PLAN_STROKES[category],
+          ...(category === 'Помещение' ? {
+            department,
+            number: trimText(data['Pars.Номер'] || data['Pars.Number']),
+            area: toNumberLoose(data['Pars.Площадь'] ?? data['Pars.Area']),
+            fill: roomColor(department, rooms),
+          } : category === 'Дверь' ? {
+            doorType,
+            doorHeight: toNumberLoose(data['Pars.Высота'] ?? data['Pars.Тип.Pars.Высота']),
+            doorWidth: toNumberLoose(data['Pars.Ширина'] ?? data['Pars.Тип.Pars.Ширина']),
+            fill: doorColor(doorType, doors),
+          } : {}),
+        });
+      }
+      return { setId: set.set_id, versionId: set.version_id, modelName: set.model_name, items };
+    }),
+  };
+}
+
 export const __testing = {
   parseSelect, selectValue, compareNatural, compareFloorLabels, floorKey, toNumberLoose,
   tanglDoorDimensions, revitDoorDimensions, facadeSetWarnings,

@@ -2,7 +2,7 @@
  * Утилиты детальных листов «Двери» и «Помещения»: ключи строк/элементов плана,
  * этажи для селекторов, разбор плоских строк помещений.
  */
-import { fmtNumber } from '@/utils/format'
+import { fmtNumber } from '../../utils/format.js'
 
 /** GUID Tangl для связи Revit-плана и таблицы: lower/trim (как в контракте). */
 export function normalizeGuid(value) {

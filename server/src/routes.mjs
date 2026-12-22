@@ -30,7 +30,7 @@ import {
 import { withReportCache } from './report-cache.mjs';
 import { buildReportDataWorkbook } from './report-export.mjs';
 import {
-  getSemanticPage, getSemanticPageElements, getSemanticPagePlan,
+  getSemanticPage, getSemanticPageElements, getSemanticPagePlan, getTanglPlanElements,
 } from './semantic-pages.mjs';
 import {
   captureReportVersion, getReportVersionDetail, listReportVersions, restoreReportVersion,
@@ -1276,6 +1276,17 @@ export async function registerRoutes(app) {
   });
 
   // ---- detail pages (Монолит / Фасад / Двери / Помещения) -----------------
+  app.get('/api/reports/:reportId/tangl-plan-elements', async (req) => {
+    const reportId = reportIdFromRequest(req);
+    if (db.metaGet('active_source', 'tangl') !== 'tangl') return { models: [] };
+    const setIds = req.query?.setIds;
+    return withReportCache({
+      reportId,
+      key: `tangl-plan-elements|${cacheSetIdsKey(setIds)}`,
+      compute: () => getTanglPlanElements({ reportId, setIds }),
+    }).value;
+  });
+
   app.get('/api/reports/:reportId/pages/:page', async (req) => {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};

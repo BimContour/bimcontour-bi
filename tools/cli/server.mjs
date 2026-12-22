@@ -1,4 +1,4 @@
-// BimContour BI server lifecycle CLI: start | stop | restart | health | logs
+// BimContour BI server lifecycle CLI: start | stop | restart | restart-stack | health | logs
 // Usage: node tools/cli/server.mjs <action> [--lines N]
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -6,12 +6,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(HERE, '..', '..');
-const DATA = path.join(ROOT, 'data');
+const BI_ROOT = path.resolve(HERE, '..', '..');
+const storage = process.argv.includes('--storage');
+const ROOT = storage
+  ? path.resolve(BI_ROOT, process.env.BIMCONTOUR_STORAGE_DIR || '../bimcontour-storage')
+  : BI_ROOT;
+const DATA = path.resolve(ROOT, (storage ? process.env.BIMCONTOUR_STORAGE_DATA_DIR : process.env.BIMCONTOUR_DATA_DIR) || 'data');
 const LOG = path.join(DATA, 'server-live.log');
 const PID_FILE = path.join(DATA, 'server.pid');
-const PORT = Number(process.env.PORT || 8790);
-const BASE = process.env.BIMCONTOUR_BI_URL || `http://127.0.0.1:${PORT}`;
+const PORT = Number(storage ? process.env.BIMCONTOUR_STORAGE_PORT || 8788 : process.env.PORT || 8790);
+const BASE = (storage ? process.env.BIMCONTOUR_STORAGE_URL : process.env.BIMCONTOUR_BI_URL) || `http://127.0.0.1:${PORT}`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (s = '') => console.log(s);
@@ -25,7 +29,7 @@ async function getJson(pathname, timeoutMs = 2500) {
 async function health() {
   try {
     const data = await getJson('/api/health');
-    return data?.ok ? data : null;
+    return data?.ok && (!storage || data.name === 'BimContour Storage') ? data : null;
   } catch {
     return null;
   }
@@ -65,8 +69,9 @@ async function cmdStart() {
   const child = spawn(process.execPath, [path.join('server', 'src', 'index.mjs')], {
     cwd: ROOT,
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', logFd, logFd],
-    env: { ...process.env },
+    env: storage ? { ...process.env, BIMCONTOUR_STORAGE_PORT: String(PORT) } : process.env,
   });
   child.unref();
   fs.writeFileSync(PID_FILE, String(child.pid));
@@ -81,14 +86,17 @@ async function cmdStart() {
 }
 
 function findPidOnPort() {
-  if (process.platform !== 'win32') return null;
+  if (process.platform !== 'win32') {
+    const result = spawnSync('lsof', ['-t', '-nP', `-iTCP:${PORT}`, '-sTCP:LISTEN'], { encoding: 'utf8' });
+    const pids = [...new Set((result.stdout || '').trim().split(/\s+/).filter(Boolean))];
+    return pids.length === 1 ? Number(pids[0]) || null : null;
+  }
   try {
     const out = spawnSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8' });
     if (out.status !== 0) return null;
     for (const line of (out.stdout || '').split(/\r?\n/)) {
-      if (!line.includes(`:${PORT}`)) continue;
       const cols = line.trim().split(/\s+/);
-      if (cols.length >= 5 && cols[3] === 'LISTENING') return Number(cols[4]) || null;
+      if (cols.length >= 5 && cols[1].endsWith(`:${PORT}`) && cols[3] === 'LISTENING') return Number(cols[4]) || null;
     }
   } catch {
     /* noop */
@@ -98,16 +106,18 @@ function findPidOnPort() {
 
 async function cmdStop() {
   const h = await health();
-  let pid = readPid();
-  if (!h && !pid) {
-    say('Сервер не запущен (нет health и pid-файла).');
+  const listener = findPidOnPort();
+  const recorded = readPid();
+  if (!h && !listener) {
+    say(`Сервис ${BASE} не отвечает на health.`);
     removePid();
     return 0;
   }
-  if (!pid && h) {
-    pid = findPidOnPort();
-    if (pid) say(`pid-файл отсутствует, найден процесс на порту ${PORT}: pid ${pid}`);
+  if (!h && listener !== recorded) {
+    say(`Порт ${PORT} занят процессом pid ${listener}, принадлежность к сервису не подтверждена.`);
+    return 1;
   }
+  const pid = listener || recorded;
   if (pid) {
     try {
       process.kill(pid);
@@ -140,9 +150,35 @@ async function cmdStop() {
 }
 
 async function cmdRestart() {
-  await cmdStop();
+  if (await cmdStop()) return 1;
   await sleep(500);
   return cmdStart();
+}
+
+async function cmdRestartStack() {
+  const fallbackPort = process.env.BIMCONTOUR_STORAGE_PORT || 8788;
+  const storageUrl = new URL(process.env.BIMCONTOUR_STORAGE_URL || `http://127.0.0.1:${fallbackPort}`);
+  if (storageUrl.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(storageUrl.hostname)
+    || storageUrl.pathname !== '/' || storageUrl.search || storageUrl.username || storageUrl.password) {
+    say('restart-stack требует локальный HTTP-адрес BimContour Storage.');
+    return 1;
+  }
+  const storageDir = path.resolve(BI_ROOT, process.env.BIMCONTOUR_STORAGE_DIR || '../bimcontour-storage');
+  if (!fs.existsSync(path.join(storageDir, 'server', 'src', 'index.mjs'))) {
+    say(`Не найден BimContour Storage: ${storageDir}. Укажите BIMCONTOUR_STORAGE_DIR.`);
+    return 1;
+  }
+  const env = {
+    ...process.env,
+    BIMCONTOUR_STORAGE_URL: storageUrl.origin,
+    BIMCONTOUR_STORAGE_PORT: storageUrl.port || '80',
+  };
+  for (const flags of [['--storage'], []]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'restart', ...flags], { env, stdio: 'inherit' });
+    if (result.error) say(result.error.message);
+    if (result.status !== 0) return result.status || 1;
+  }
+  return 0;
 }
 
 async function cmdHealth() {
@@ -200,7 +236,7 @@ function cmdLogs() {
 }
 
 const [action = 'health'] = process.argv.slice(2);
-const handlers = { start: cmdStart, stop: cmdStop, restart: cmdRestart, health: cmdHealth, status: cmdHealth, logs: cmdLogs };
+const handlers = { start: cmdStart, stop: cmdStop, restart: cmdRestart, 'restart-stack': cmdRestartStack, health: cmdHealth, status: cmdHealth, logs: cmdLogs };
 const handler = handlers[action];
 if (!handler) {
   say(`Неизвестное действие: ${action}. Доступно: ${Object.keys(handlers).join(' | ')}`);

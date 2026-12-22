@@ -93,6 +93,7 @@ export const api = {
   reportPage: (params) => call('reportPage', [params]),
   reportPageElements: (params) => call('reportPageElements', [params]),
   reportPlan: (params) => call('reportPlan', [params]),
+  tanglPlanElements: (params) => call('tanglPlanElements', [params]),
 
   viewerSession: (versionId) => call('viewerSession', [versionId]),
   bimcontourGeometry: (params) => call('bimcontourGeometry', [params]),

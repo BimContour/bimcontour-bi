@@ -94,6 +94,7 @@ HTTP-клиент, своего хранилища выгрузок и приё�
 | GET | `/reports/:reportId/pages/:page` | Данные детального листа (`monolith`, `facade`, `doors`, `premises`, `comparison`) |
 | GET | `/reports/:reportId/pages/:page/elements` | Элементы выбранного узла детального листа |
 | GET | `/reports/:reportId/pages/:page/plan` | Данные SVG-плана помещений/дверей |
+| GET | `/reports/:reportId/tangl-plan-elements` | Атрибуты элементов выбранных наборов Tangl для среза геометрии в браузере |
 
 ## Источники отчёта и довносы
 

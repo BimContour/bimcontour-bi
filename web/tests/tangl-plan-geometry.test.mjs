@@ -1,0 +1,69 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  Box3, BoxGeometry, Float32BufferAttribute, InstancedBufferAttribute, InstancedMesh,
+  Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Scene, Vector3,
+} from 'three'
+import { buildTanglPlan, indexTanglPlan } from '../src/components/semantic/tangl-plan-geometry.js'
+
+test('Tangl plan uses scene levels, shared vertices, instance transforms and flat room meshes', () => {
+  const scene = new Scene()
+  const material = new MeshBasicMaterial()
+  const tag = (geometry, elNum) => {
+    const count = geometry.getAttribute('position').count
+    geometry.setAttribute('_elementnum', new Float32BufferAttribute(new Array(count).fill(elNum), 1))
+    geometry.setAttribute('_modelnum', new Float32BufferAttribute(new Array(count).fill(0), 1))
+    return geometry
+  }
+  const wall = new Mesh(tag(new BoxGeometry(4, 3, 0.3), 1), material)
+  wall.position.set(2, 1.5, 0)
+  scene.add(wall)
+
+  const doorGeometry = new BoxGeometry(1, 2, 0.1)
+  doorGeometry.setAttribute('_elementnum', new InstancedBufferAttribute(new Float32Array([2]), 1))
+  doorGeometry.setAttribute('_modelnum', new InstancedBufferAttribute(new Float32Array([0]), 1))
+  const door = new InstancedMesh(doorGeometry, material, 1)
+  door.setMatrixAt(0, new Matrix4().makeRotationY(Math.PI / 2).setPosition(3, 1, 2))
+  scene.add(door)
+
+  const roomGeometry = new PlaneGeometry(4, 4)
+  roomGeometry.rotateX(-Math.PI / 2)
+  const room = new Mesh(tag(roomGeometry, 3), material)
+  room.position.set(2, 0, 3)
+  scene.add(room)
+  const boundingBox = (min, max) => ({ bbox: new Box3(new Vector3(...min), new Vector3(...max)) })
+  const manager = {
+    scene,
+    getGlobalOrigin: () => ({ y: 120 }),
+    originalIndices: new Map(),
+    models: new Map([['v', {
+      geomNumber: 0,
+      levels: [{ name: 'Уровень 1', absoluteElevation: 120 }, { name: 'Уровень 2', absoluteElevation: 123 }],
+      elementDatas: new Map([
+        [10000001, boundingBox([0, 0, -0.15], [4, 3, 0.15])],
+        [10000002, boundingBox([2.95, 0, 1.5], [3.05, 2, 2.5])],
+        [10000003, boundingBox([0, 0, 1], [4, 0, 5])],
+      ]),
+    }]]),
+  }
+  const data = indexTanglPlan(manager, [{
+    versionId: 'v', modelName: 'Demo',
+    items: [
+      { elNum: 1, category: 'Стена', floor: '1', building: 'A' },
+      { elNum: 2, category: 'Дверь', tanglGuid: 'door', building: 'A' },
+      { elNum: 3, category: 'Помещение', number: '101', building: '' },
+    ],
+  }])
+  assert.deepEqual(data.floors, [{ building: 'A', floor: '1', rooms: 1, doors: 1 }])
+  const plan = buildTanglPlan(data, 'A', '1')
+  assert.equal(plan.geometrySource, 'tangl')
+  assert.deepEqual(plan.warnings, [])
+  assert.equal(plan.items.length, 3)
+  const doorPath = plan.items.find((item) => item.category === 'Дверь').path
+  assert.match(doorPath, /295\.00,165\.00/)
+  assert.match(doorPath, /305\.00,265\.00/)
+  const roomPath = plan.items.find((item) => item.number === '101').path
+  assert.equal((roomPath.match(/ Z/g) || []).length, 1)
+  assert.equal((roomPath.match(/[ML]/g) || []).length, 4)
+  assert.equal(buildTanglPlan(data, 'A', 'Уровень 2'), null)
+})
