@@ -2,7 +2,7 @@ import { getDb } from '../db.mjs';
 import { BUILDING_FIELD, FLOOR_FIELD } from '../config.mjs';
 import { createLogger } from '../log.mjs';
 import { fetchTable } from '../tangl.mjs';
-import { floorText, indexPlanRows, planNumber } from './model-plan-data.mjs';
+import { floorText, indexPlanRows, planNumber, ROOM_PURPOSE_FIELDS } from './model-plan-data.mjs';
 
 const log = createLogger('snapshot-plan-data');
 const CATEGORY = new Map([
@@ -15,13 +15,12 @@ const CATEGORY = new Map([
 ]);
 const NUMBER_FIELDS = ['Pars.Номер', 'Pars.Number', "Pars['Номер помещения']", "Pars['KS_Номер помещения']", 'Pars.KS_Number'];
 const NAME_FIELDS = ['Pars.Имя', 'Pars.Name', "Pars['Имя помещения']"];
-const DEPARTMENT_FIELDS = ['Pars.KS_Назначение', 'Pars.Назначение', 'Pars.Department', 'Pars.Отдел'];
 const AREA_FIELDS = ['Pars.Площадь', 'Pars.Area'];
 const HEIGHT_FIELDS = ['Pars.Высота', 'Pars.Тип.Pars.Высота', 'Pars.Height', 'Pars.Тип.Pars.Height'];
 const WIDTH_FIELDS = ['Pars.Ширина', 'Pars.Тип.Pars.Ширина', 'Pars.Width', 'Pars.Тип.Pars.Width'];
 const LEVEL_FIELDS = ['Level.Name', 'Pars.Уровень', 'Pars.Level'];
 export const SNAPSHOT_PLAN_FIELDS = [
-  ...NUMBER_FIELDS, ...NAME_FIELDS, ...DEPARTMENT_FIELDS, ...AREA_FIELDS, ...HEIGHT_FIELDS,
+  ...NUMBER_FIELDS, ...NAME_FIELDS, ...ROOM_PURPOSE_FIELDS, ...AREA_FIELDS, ...HEIGHT_FIELDS,
   ...WIDTH_FIELDS, ...LEVEL_FIELDS, 'Boundings.Top', 'Boundings.Bottom',
 ];
 
@@ -75,7 +74,7 @@ async function readModel(set, query) {
     category === 'Помещение' && !roomNameAndNumber(row, data).number
   ));
   const requested = new Set(JSON.parse(set.field_names_json || '[]'));
-  const olderFields = [...NUMBER_FIELDS, ...NAME_FIELDS, ...DEPARTMENT_FIELDS, ...LEVEL_FIELDS]
+  const olderFields = [...NUMBER_FIELDS, ...NAME_FIELDS, ...ROOM_PURPOSE_FIELDS, ...LEVEL_FIELDS]
     .filter((field) => !requested.has(field));
   const supplement = needsRoomNumbers && olderFields.length && set.source === 'tangl'
     && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(set.version_id)
@@ -97,7 +96,7 @@ async function readModel(set, query) {
       building: text(row.building || data[BUILDING_FIELD]) || defaultBuilding,
       floor: floorText(row.floor || data[FLOOR_FIELD] || level), level,
       name: room?.name || row.name,
-      department: text(first(data, DEPARTMENT_FIELDS)), number: room?.number || '',
+      department: text(first(data, ROOM_PURPOSE_FIELDS)), number: room?.number || '',
       area: planNumber(first(data, AREA_FIELDS)),
       doorType: text(data["Pars['KS_Тип помещения']"] || row.type),
       doorWidth: planNumber(first(data, WIDTH_FIELDS)),

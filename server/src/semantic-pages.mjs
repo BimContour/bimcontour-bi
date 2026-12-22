@@ -19,7 +19,7 @@ import { getSnapshotPlanData } from './semantic/snapshot-plan-data.mjs';
 import { getBimContourPlanData, buildBimContourSection } from './semantic/bimcontour-plan.mjs';
 import {
   buildingsList, rebarRatesList, rebarRateMap, roomColorsList,
-  roomColorMap, doorColorMap, roomColor, doorColor, ROOM_COLOR_DEFAULT, refKey,
+  roomColorMap, doorColorMap, roomColor, doorColor, refKey,
 } from './semantic/reference.mjs';
 import {
   getFacadeMapping, fasadLevel3, fasadLevel2, fasadIsNfs, fasadOsn,
@@ -1031,19 +1031,15 @@ function collectDoorRecords({ reportId, sets, positions, modelData }) {
 function planLegend(roomRows) {
   const ref = roomColorsList();
   const refOrder = new Map(ref.map((row, i) => [refKey(row?.purpose), i]));
-  const refColors = new Map();
-  for (const row of ref) {
-    const key = refKey(row?.purpose);
-    if (key && !refColors.has(key)) refColors.set(key, trimText(row?.color) || ROOM_COLOR_DEFAULT);
-  }
+  const refColors = roomColorMap();
   const used = new Map();
   for (const room of roomRows) {
     const dept = trimText(room.department) || EMPTY_LABEL;
     const key = refKey(dept);
     if (used.has(key)) continue;
     used.set(key, {
-      purpose: trimText(room.department) || EMPTY_LABEL,
-      color: refColors.get(key) || ROOM_COLOR_DEFAULT,
+      purpose: dept,
+      color: roomColor(dept, refColors),
     });
   }
   return [...used.values()].sort((a, b) => {
@@ -1227,9 +1223,7 @@ function buildPremisesPage({ reportId, sets, modelData }) {
   const started = Date.now();
   const order = makeBuildingOrder();
   const warnings = [...modelData.warnings];
-  const legend = roomColorsList()
-    .map((row) => ({ purpose: trimText(row?.purpose), color: trimText(row?.color) || ROOM_COLOR_DEFAULT }))
-    .filter((row) => row.purpose);
+  const legend = planLegend(modelData.rooms);
   const payload = {
     page: 'premises',
     title: PAGES.premises.title,
@@ -1338,9 +1332,7 @@ function buildComparisonPage({ reportId, sets, modelData }) {
     const textValue = trimText(warning);
     if (textValue && !warnings.includes(textValue)) warnings.push(textValue);
   }
-  const legend = roomColorsList()
-    .map((row) => ({ purpose: trimText(row?.purpose), color: trimText(row?.color) || ROOM_COLOR_DEFAULT }))
-    .filter((row) => row.purpose);
+  const legend = planLegend(modelData.rooms);
   const payload = {
     page: 'comparison',
     title: PAGES.comparison.title,

@@ -1,3 +1,7 @@
+export const ROOM_PURPOSE_FIELDS = [
+  'Pars.KS_Назначение', 'Pars.Назначение', 'Pars.Department', 'Pars.Отдел',
+];
+
 export function planNumber(value) {
   const text = String(value ?? '').replace(/\s/g, '').replace(',', '.');
   if (!/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(text)) return null;

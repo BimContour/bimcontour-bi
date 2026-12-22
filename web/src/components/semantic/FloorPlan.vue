@@ -589,7 +589,7 @@ function normalizeLegend(list) {
     const color = String(entry?.color ?? '').trim()
     const label = legendLabel(entry)
     if (!color || !label) continue
-    const key = `${color.toLowerCase()}|${label}`
+    const key = `${color.toLowerCase()}|${label.toLowerCase()}`
     if (seen.has(key)) continue
     seen.add(key)
     result.push({ color, label })
@@ -599,7 +599,14 @@ function normalizeLegend(list) {
 
 const roomLegend = computed(() => {
   const fromPlan = normalizeLegend(plan.value?.legend)
-  return fromPlan.length ? fromPlan : normalizeLegend(props.legend)
+  if (fromPlan.length) return fromPlan
+  const painted = normalizeLegend(rooms.value.map((item) => ({
+    purpose: item.raw.department || '—',
+    color: item.raw.fill || ROOM_DEFAULT_FILL,
+  })))
+  return painted.length
+    ? painted.sort((a, b) => a.label.localeCompare(b.label, 'ru'))
+    : normalizeLegend(props.legend)
 })
 
 const doorLegend = computed(() => {

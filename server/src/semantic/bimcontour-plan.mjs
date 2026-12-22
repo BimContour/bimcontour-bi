@@ -2,7 +2,7 @@ import { meshSection } from '../../../shared/plan-section.mjs';
 import { BUILDING_FIELD, FLOOR_FIELD } from '../config.mjs';
 import { ApiError } from '../errors.mjs';
 import { fetchTable, getGeometry } from '../sources/bimcontour.mjs';
-import { floorText, indexPlanRows, planNumber } from './model-plan-data.mjs';
+import { floorText, indexPlanRows, planNumber, ROOM_PURPOSE_FIELDS } from './model-plan-data.mjs';
 
 const CATEGORIES = { room: 'Помещение', door: 'Дверь', wall: 'Стена', window: 'Окно', column: 'Колонна' };
 const LEGACY_CATEGORIES = new Map([
@@ -16,6 +16,7 @@ const FIELDS = [
   'Pars.Уровень.Name', 'Pars.Level.Name', 'Pars.Базовый уровень.Name', 'Pars.Base Constraint.Name',
   'Plan.Kind', 'Plan.Level', 'Plan.Elevation', 'Plan.RoomBoundary', 'Plan.RoomNumber',
   'Plan.RoomName', 'Plan.RoomDepartment', 'Plan.RoomArea', 'Plan.DoorWidth', 'Plan.DoorHeight',
+  ...ROOM_PURPOSE_FIELDS,
   'Pars.Ширина', 'Pars.Тип.Pars.Ширина', 'Pars.Высота', 'Pars.Тип.Pars.Высота',
   'Pars.Width', 'Pars.Тип.Pars.Width', 'Pars.Height', 'Pars.Тип.Pars.Height',
   "Pars['KS_Тип помещения']", 'Pars.KS_Тип помещения',
@@ -82,7 +83,9 @@ export async function getBimContourPlanData(sets) {
           building, floor, level, elevation: planNumber(row['Plan.Elevation']),
           roomBoundary: text(row['Plan.RoomBoundary']),
           number: text(row['Plan.RoomNumber']), name: text(row['Plan.RoomName'] || row.Name),
-          department: text(row['Plan.RoomDepartment']), area: planNumber(row['Plan.RoomArea']),
+          department: [...ROOM_PURPOSE_FIELDS, 'Plan.RoomDepartment'].map((field) => text(row[field]))
+            .find((value) => value && value !== '—' && value !== '-') || '',
+          area: planNumber(row['Plan.RoomArea']),
           doorType: text(row["Pars['KS_Тип помещения']"] || row['Pars.KS_Тип помещения'] || row.Type),
           doorWidth: planNumber(row['Plan.DoorWidth'] ?? row['Pars.Ширина'] ?? row['Pars.Тип.Pars.Ширина']
             ?? row['Pars.Width'] ?? row['Pars.Тип.Pars.Width']),

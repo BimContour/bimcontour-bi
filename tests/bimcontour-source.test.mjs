@@ -188,6 +188,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       Name: 'Учебное помещение', Category: 'Помещения', [buildingField]: 'Корпус A',
       'Plan.Kind': 'room', 'Plan.Level': 'Уровень 2', 'Plan.Elevation': 0,
       'Plan.RoomNumber': '201', 'Plan.RoomName': 'Учебное помещение', 'Plan.RoomArea': 20,
+      'Pars.KS_Назначение': 'МОП (ЛК)',
       'Plan.RoomBoundary': '0,0;5,0;5,4;0,4|1,1;2,1;2,2;1,2',
     }),
   ];
@@ -382,6 +383,9 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(nativePlan.status, 200);
   assert.deepEqual(nativePlan.body.items.map((item) => item.category), ['Помещение', 'Колонна']);
   assert.equal(nativePlan.body.items[0].number, '201');
+  assert.equal(nativePlan.body.items[0].department, 'МОП (ЛК)');
+  assert.equal(nativePlan.body.items[0].fill, '#D0526D');
+  assert.deepEqual(nativePlan.body.legend, [{ purpose: 'МОП (ЛК)', color: '#D0526D' }]);
   assert.equal(nativePlan.body.items[0].modelVersionId, storage.versionId);
   assert.equal(nativePlan.body.items[0].elNum, 6);
   assert.equal(nativePlan.body.items[0].path.match(/ Z/g).length, 2);
@@ -390,6 +394,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(premises.body.rows[0].number, '201');
   assert.equal(premises.body.rows[0].floor, '2');
   assert.equal(premises.body.rows[0].elNum, 6);
+  assert.equal(premises.body.rows[0].color, nativePlan.body.items[0].fill);
   assert.equal(premises.body.footprints[0].elNum, 6);
   const comparison = await call(`/reports/1/pages/comparison/plan?${floorQuery('Корпус A', '2')}`);
   assert.deepEqual(comparison.body.items, nativePlan.body.items);
@@ -426,12 +431,15 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(tanglPremises.body.rows[0].number, 'T-201');
   assert.equal(tanglPremises.body.rows[0].area, 21);
   assert.equal(tanglPremises.body.rows[0].elNum, 7);
+  assert.notEqual(tanglPremises.body.rows[0].color, '#D9D9D9');
+  assert.deepEqual(tanglPremises.body.legend, [{ purpose: 'Кладовая', color: tanglPremises.body.rows[0].color }]);
   const tanglComparison = await call('/reports/1/pages/comparison');
   assert.equal(tanglComparison.body.rows[0].numberBim, 'T-201');
   assert.equal(tanglComparison.body.rows[0].elements[0].elNum, 7);
   const tanglPlanData = await call('/reports/1/tangl-plan-elements');
   assert.equal(tanglPlanData.body.models[0].items[0].number, 'T-201');
   assert.equal(tanglPlanData.body.models[0].items[0].elNum, 7);
+  assert.equal(tanglPlanData.body.models[0].items[0].fill, tanglPremises.body.rows[0].color);
   await call('/sources/active', { method: 'PUT', body: { source: 'bimcontour' } });
   assert.deepEqual((await call(roomPlan)).body.items, nativePlan.body.items);
   const savedWhileInactive = await call('/reports/1/models', {

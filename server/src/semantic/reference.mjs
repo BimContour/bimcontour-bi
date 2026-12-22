@@ -77,7 +77,8 @@ export function roomColorMap() {
   const map = new Map();
   for (const row of roomColorsList()) {
     const key = refKey(row?.purpose);
-    if (key && !map.has(key)) map.set(key, String(row?.color ?? '').trim() || ROOM_COLOR_DEFAULT);
+    const color = String(row?.color ?? '').trim();
+    if (key && color && !map.has(key)) map.set(key, color);
   }
   return map;
 }
@@ -91,11 +92,15 @@ export function doorColorMap() {
   return map;
 }
 
-/** Цвет помещения по Department: по словарю, иначе #D9D9D9 (как COALESCE в SVG_Цвет). */
+/** Цвет по назначению. Для новых названий возвращаем одинаковый цвет во всех отчётах. */
 export function roomColor(department, colors = null) {
   const map = colors || roomColorMap();
   const key = refKey(department);
-  return (key && map.get(key)) || ROOM_COLOR_DEFAULT;
+  if (!key || key === '—' || key === '-') return ROOM_COLOR_DEFAULT;
+  if (map.has(key)) return map.get(key);
+  let hash = 2166136261;
+  for (const char of key) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
+  return `hsl(${hash % 360}, ${55 + (hash >>> 10) % 18}%, ${40 + (hash >>> 18) % 12}%)`;
 }
 
 /** Цвет двери по door type: по словарю, иначе null. */
