@@ -379,7 +379,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(general.body.kpi.typesWithData, 4);
   assert.equal(general.body.kpi.volume, 16.75);
   assert.equal(general.body.kpi.area, 6.5);
-  assert.equal(general.body.meta.unmatchedElements, 2);
+  assert.equal(general.body.meta.unmatchedElements, 3);
   const leaf = general.body.flat.find((item) => item.level === 3 && item.pathId === 'DEMO-01-01-01');
   assert.equal(leaf.bim, 12.5);
   assert.equal(leaf.elements, 1);
