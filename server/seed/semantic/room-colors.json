@@ -1,9 +1,16 @@
 {
-  "source": "BimContour BI neutral demo reference",
+  "source": "BimContour BI room purpose colors",
   "rows": [
     { "purpose": "Демо: офис", "color": "#4F7CFF" },
     { "purpose": "Демо: технические помещения", "color": "#F59E0B" },
     { "purpose": "Демо: МОП", "color": "#22C55E" },
-    { "purpose": "Демо: паркинг", "color": "#8B5CF6" }
+    { "purpose": "Демо: паркинг", "color": "#8B5CF6" },
+    { "purpose": "Собственник (офис)", "color": "#4F7CFF" },
+    { "purpose": "МОП", "color": "#22A35F" },
+    { "purpose": "МОП (лобби)", "color": "#139DA9" },
+    { "purpose": "МОП (ЛК)", "color": "#D0526D" },
+    { "purpose": "Технические помещения", "color": "#E59724" },
+    { "purpose": "Служебные помещения", "color": "#809A32" },
+    { "purpose": "Паркинг", "color": "#8056C7" }
   ]
 }

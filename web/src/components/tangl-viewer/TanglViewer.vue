@@ -35,8 +35,10 @@ import {
   GeneralModeExtension,
   GridExtension,
   InstancedLods,
+  MeasureExtension,
   MetaManager,
   OrbitControllerExtension,
+  RenderEvents,
   SceneEvents,
   SceneManager,
   Ui,
@@ -47,6 +49,12 @@ import 'tangl-viewer/style.css'
 import ViewerGraphicsPanel from './ViewerGraphicsPanel.vue'
 import ViewerIcon from './ViewerIcon.vue'
 import ViewerPropertiesPanel from './ViewerPropertiesPanel.vue'
+import Icon from '@/components/common/Icon.vue'
+import MeasurementLabel from '@/components/common/MeasurementLabel.vue'
+import ViewerLevels from '@/components/common/ViewerLevels.vue'
+import { measurementPosition } from '@/components/common/measurement-position'
+import { createLevelGuides, disposeLevelGuides } from '@/components/common/viewer-level-guides'
+import { formatDistance } from '@/utils/format'
 import {
   DEFAULT_GRAPHICS_SETTINGS,
   applyGraphicsSettings,
@@ -300,6 +308,14 @@ const scopeFilterActive = ref(false)
 const boundsVisible = ref(false)
 /* инструменты отображения (v1.9): оси, контроллер камеры, сечение */
 const axesActive = ref(false)
+const rulerActive = ref(false)
+const rulerSupported = ref(false)
+const rulerHint = ref('')
+const rulerResult = ref('')
+const rulerPosition = ref(null)
+const viewportRef = ref(null)
+const levelsOpen = ref(false)
+const levels = ref([])
 const controllerMode = ref('orbit') // orbit | fly
 const cropActive = ref(false)
 /* Выделение рамкой (v2.2): включается автоматически, отдельных кнопок нет. */
@@ -328,6 +344,8 @@ let metaManager = null
 let renderManager = null
 let managersReady = false
 let gridExt = null
+let tapeTool = null
+let levelGuides = null
 let cropExt = null
 let areaSelectionExt = null
 let propertySeq = 0
@@ -495,6 +513,14 @@ async function ensureManagers() {
   renderManager.extMan.selectControllerExtension('orbit')
   /* Инструменты отображения (аналоги тулбара BudgetCalculation). */
   gridExt = await addOptionalExtension(GridExtension, undefined, 'оси')
+  const measure = await addOptionalExtension(MeasureExtension, undefined, 'линейка')
+  tapeTool = measure && Array.from(measure.tools.keys()).find((tool) => tool.name === 'tape-tool')
+  rulerSupported.value = Boolean(tapeTool)
+  if (tapeTool) {
+    renderManager.addEventListener(RenderEvents.Click, onTapeClick)
+    renderManager.addEventListener(RenderEvents.NavChange, updateTapePosition)
+    renderManager.addEventListener(RenderEvents.Resize, updateTapePosition)
+  }
   await addOptionalExtension(FlyControllerExtension, undefined, 'полёт')
   cropExt = await addOptionalExtension(CropExtension, {}, 'сечение')
   /* Выделение рамкой: включаем сразу. Клик без протяжки выбирает один элемент, протяжка
@@ -531,6 +557,17 @@ async function ensureManagers() {
 }
 
 function destroyManagers() {
+  disposeLevelGuides(levelGuides)
+  levelGuides = null
+  if (tapeTool) {
+    if (tapeTool.isActive) tapeTool.switchMode()
+    renderManager?.removeEventListener(RenderEvents.Click, onTapeClick)
+    renderManager?.removeEventListener(RenderEvents.NavChange, updateTapePosition)
+    renderManager?.removeEventListener(RenderEvents.Resize, updateTapePosition)
+    tapeTool = null
+  }
+  rulerActive.value = false
+  rulerSupported.value = false
   try { areaSelectionExt?.disable() } catch { /* noop */ }
   if (sceneManager) {
     try { sceneManager.removeEventListener(SceneEvents.Selected, onSceneSelected) } catch { /* noop */ }
@@ -550,6 +587,11 @@ function destroyManagers() {
 }
 
 function resetUiState() {
+  if (rulerActive.value) toggleRuler()
+  levelsOpen.value = false
+  levels.value = []
+  disposeLevelGuides(levelGuides)
+  levelGuides = null
   progress.value = 0
   elementCount.value = 0
   selectionCount.value = 0
@@ -815,7 +857,7 @@ function applySelection(list, { zoom = false } = {}) {
 }
 
 function onSceneSelected(event) {
-  if (disposed) return
+  if (disposed || (rulerActive.value && !applyingSelection)) return
   const viewerNums = Array.isArray(event?.elNums) ? event.elNums : Array.from(sceneManager?.selElNums || [])
   const entries = viewerNums
     .filter((value) => Number.isFinite(Number(value)))
@@ -1055,6 +1097,56 @@ function toggleAxes() {
   }
 }
 
+function updateTapeState() {
+  if (!tapeTool) return
+  if (rulerActive.value && !tapeTool.isActive && areaSelectionSupported.value) areaSelectionExt?.enable()
+  rulerActive.value = tapeTool.isActive
+  const { mode, labelGipText } = tapeTool.measure
+  rulerResult.value = tapeTool.isActive && mode === 2 ? formatDistance(labelGipText / 1000) : ''
+  rulerHint.value = rulerResult.value || (mode === 1 ? 'Укажите вторую точку на модели' : 'Укажите первую точку на модели')
+  updateTapePosition()
+}
+
+function updateTapePosition() {
+  const viewport = viewportRef.value
+  if (!rulerResult.value || !viewport || !tapeTool?.isActive || !renderManager?.camera) {
+    rulerPosition.value = null
+    return
+  }
+  const { startGizmo, endGizmo } = tapeTool.measure
+  const midpoint = startGizmo.position.clone().lerp(endGizmo.position, 0.5).project(renderManager.camera)
+  rulerPosition.value = measurementPosition(midpoint, viewport.clientWidth, viewport.clientHeight)
+}
+
+function onTapeClick() {
+  if (rulerActive.value) queueMicrotask(updateTapeState)
+}
+
+function toggleRuler() {
+  if (!tapeTool) return
+  if (!tapeTool.isActive) areaSelectionExt?.disable()
+  tapeTool.switchMode()
+  updateTapeState()
+}
+
+function toggleLevels() {
+  levelsOpen.value = !levelsOpen.value
+  disposeLevelGuides(levelGuides)
+  levelGuides = null
+  if (levelsOpen.value && sceneManager) {
+    const modelLevels = [...sceneManager.models.values()].flatMap((model) => model.levels || [])
+    levels.value = modelLevels
+      .map((level) => ({ name: level.name, elevation: Number.isFinite(level.elevation) ? level.elevation : level.absoluteElevation }))
+      .filter(({ name, elevation }) => name && Number.isFinite(elevation))
+    const { min, max } = sceneManager.sceneBox
+    const originY = sceneManager.getGlobalOrigin().y
+    levelGuides = createLevelGuides({ min: min.toArray(), max: max.toArray() },
+      modelLevels.map(({ absoluteElevation }) => absoluteElevation - originY), 1)
+    if (levelGuides) renderManager.helpersScene.add(levelGuides)
+  }
+  renderManager?.requestUpdate(true)
+}
+
 function setControllerMode(mode) {
   if (!renderManager?.extMan || status.value !== 'ready') return
   const target = mode === 'fly' ? 'fly' : 'orbit'
@@ -1069,6 +1161,7 @@ function setControllerMode(mode) {
 }
 
 function toggleCrop() {
+  if (rulerActive.value) toggleRuler()
   if (!cropExt || status.value !== 'ready') return
   const next = !cropExt.isCropOn
   try {
@@ -1278,7 +1371,10 @@ function onHotkey(event) {
     case 'b': case 'B': case 'и': case 'И':
       toggleBoundsBox(); event.preventDefault(); break
     case 'Escape':
-      if (settingsOpen.value) {
+      if (rulerActive.value) {
+        if (tapeTool?.isActive) toggleRuler()
+        else updateTapeState()
+      } else if (settingsOpen.value) {
         settingsOpen.value = false
       } else if (!areaSelectionExt?.isDragging) {
         /* Во время протяжки рамки Esc отменяет именно её (обрабатывает расширение на keyup),
@@ -1605,6 +1701,16 @@ defineExpose({
         >
           <ViewerIcon name="axes" />
         </button>
+        <button type="button" class="tanglv__tool" data-tool="ruler" :class="{ 'is-active': rulerActive }"
+          :disabled="status !== 'ready' || !rulerSupported" :aria-pressed="rulerActive"
+          title="Измерить расстояние" aria-label="Линейка" @click="toggleRuler">
+          <Icon name="ruler" :size="16" />
+        </button>
+        <button type="button" class="tanglv__tool" data-tool="levels" :class="{ 'is-active': levelsOpen }"
+          :disabled="status !== 'ready'" :aria-expanded="levelsOpen"
+          title="Уровни модели" aria-label="Уровни" @click="toggleLevels">
+          <Icon name="levels" :size="16" />
+        </button>
         <button
           type="button"
           class="tanglv__tool"
@@ -1652,9 +1758,13 @@ defineExpose({
     </div>
 
     <div ref="stageRef" class="tanglv__stage">
-      <div class="tanglv__viewport">
+      <div ref="viewportRef" class="tanglv__viewport">
         <div :id="hostId" class="tanglv__host" />
         <div :id="cubeId" class="tanglv__cube" />
+        <ViewerLevels v-if="levelsOpen && status === 'ready'" class="tanglv__levels" :levels="levels" />
+        <MeasurementLabel v-if="rulerActive && rulerResult && rulerPosition && status === 'ready'"
+          :result="rulerResult" :x="rulerPosition.x" :y="rulerPosition.y" />
+        <div v-if="rulerActive && status === 'ready'" class="tanglv__ruler" role="status">{{ rulerHint }}</div>
 
         <ViewerGraphicsPanel
           v-if="settingsOpen && status === 'ready'"
@@ -1698,6 +1808,20 @@ defineExpose({
 </template>
 
 <style scoped>
+.tanglv__levels { position: absolute; z-index: 3; left: 8px; top: 8px; }
+.tanglv__ruler {
+  position: absolute;
+  z-index: 3;
+  left: 8px;
+  bottom: 8px;
+  padding: 5px 8px;
+  color: var(--pbi-fg);
+  background: var(--pbi-surface);
+  border: 1px solid var(--pbi-border);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
 .tanglv {
   display: flex;
   flex-direction: column;

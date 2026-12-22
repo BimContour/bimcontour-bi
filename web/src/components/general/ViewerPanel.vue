@@ -33,7 +33,9 @@ const TanglViewer = viewerLoader ? defineAsyncComponent(viewerLoader) : null
 const props = defineProps({
   /** Срез «Корпус»: '' — все корпуса, иначе 3D показывает только элементы этого корпуса. */
   building: { type: String, default: '' },
+  linked: { type: Boolean, default: false },
 })
+const emit = defineEmits(['element-select'])
 
 const session = ref(null)
 const sessionLoading = ref(false)
@@ -187,6 +189,13 @@ function onReady(payload) {
 }
 
 function onSelect(payload) {
+  if (props.linked) {
+    const items = (payload || []).map((item) => typeof item === 'number'
+      ? { elNum: item, modelVersionId: primaryModel.value?.versionId }
+      : item)
+    emit('element-select', items)
+    return
+  }
   onViewerSelect(payload)
 }
 
@@ -264,7 +273,7 @@ async function loadSelectedModels() {
       </span>
       <span v-if="appState.selection.loading" class="pbi-spinner pbi-spinner--sm" />
       <span class="pbi-card__spacer" />
-      <button type="button" class="pbi-btn pbi-btn--xs" @click="clearSelection">
+      <button type="button" class="pbi-btn pbi-btn--xs" @click="linked ? onSelect([]) : clearSelection()">
         Снять выделение
       </button>
     </div>

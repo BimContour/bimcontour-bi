@@ -30,7 +30,7 @@ const app = Fastify({
   bodyLimit: 25 * 1024 * 1024,
 });
 
-// Загрузка CSV/Excel источников отчёта приходит сырым телом (fetch body: File).
+// Экспликация Excel приходит сырым телом (fetch body: File).
 app.addContentTypeParser(
   /^(?:application\/octet-stream|text\/csv|application\/csv|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet)$/i,
   { parseAs: 'buffer' },

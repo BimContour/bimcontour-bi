@@ -49,7 +49,7 @@ import { getDb } from './db.mjs';
 import { conditionFields } from './domain/conditions.mjs';
 import { formulaFields } from './domain/formula.mjs';
 import { compareSort, compilePositions, getPositions } from './positions.mjs';
-import { getReportSets } from './reports.mjs';
+import { getActiveReportSets } from './reports.mjs';
 import { splitFieldPath } from './seeds.mjs';
 import { buildXlsx, safeFileName } from './xlsx.mjs';
 
@@ -193,7 +193,7 @@ export function buildPositionsParameterTable(reportId, { positions = null } = {}
     }
   }
 
-  const sets = getReportSets(id);
+  const sets = getActiveReportSets(id);
   const groups = new Map();
   const matchedPositionIds = new Set();
   let elements = 0;

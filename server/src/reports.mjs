@@ -20,7 +20,7 @@ export const DEFAULT_REPORT_NAME = 'Бюджетный отчёт';
 export const GENERAL_SHEET_ID = 'general';
 /** Лист «ТЭП»: ручные метрики (площадь ГПЗУ, периметр, вертикальный транспорт и т.п.). */
 export const TEP_SHEET_ID = 'tep';
-/** Лист «Сопоставление помещений»: экспликация продукта × помещения Revit CSV. */
+/** Лист «Сопоставление помещений»: экспликация продукта и помещения BIM-модели. */
 export const COMPARISON_SHEET_ID = 'comparison';
 export const DEFAULT_REPORT_SHEETS = Object.freeze([
   { id: GENERAL_SHEET_ID, name: 'Общее', order: 0 },
@@ -398,13 +398,28 @@ export function getReportSetIds(reportId) {
   return getReportSets(reportId).map((set) => set.set_id);
 }
 
-export function latestSetForModel(modelId) {
+export function activeReportSource() {
+  return db.metaGet('active_source', 'tangl');
+}
+
+function sourceMatches(set, source) {
+  return set.source === source || (source === 'tangl' && ['demo', 'mock'].includes(set.source));
+}
+
+export function getActiveReportSets(reportId, source = activeReportSource()) {
+  return getReportSets(reportId).filter((set) => sourceMatches(set, source))
+    .sort((a, b) => (Date.parse(b.version_date) || 0) - (Date.parse(a.version_date) || 0)
+      || b.set_id - a.set_id);
+}
+
+export function latestSetForModel(modelId, source = activeReportSource()) {
   const id = String(modelId || '').trim();
   if (!id) return null;
   return db.getDb().prepare(`
     SELECT * FROM sync_sets WHERE model_id = ?
+      AND (source = ? OR (? = 'tangl' AND source IN ('demo', 'mock')))
     ORDER BY COALESCE(version_index, 0) DESC, set_id DESC LIMIT 1
-  `).get(id) || null;
+  `).get(id, source, source) || null;
 }
 
 export function latestSetForVersion(versionId, source = 'tangl') {
@@ -416,34 +431,25 @@ export function latestSetForVersion(versionId, source = 'tangl') {
   `).get(id, source) || null;
 }
 
-function replaceReportSets(reportId, setIds) {
+function replaceReportSets(reportId, previous, next) {
   const d = db.getDb();
-  const unique = [...new Set((setIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
   const now = nowIso();
-  const tx = d.transaction(() => {
-    d.prepare('DELETE FROM report_sets WHERE report_id = ?').run(reportId);
-    const insert = d.prepare('INSERT OR IGNORE INTO report_sets(report_id, set_id, added_at) VALUES (?, ?, ?)');
-    for (const setId of unique) insert.run(reportId, setId, now);
-    // Совпадения выпавших из снимка наборов больше не принадлежат отчёту.
-    if (unique.length) {
-      const marks = unique.map(() => '?').join(',');
-      d.prepare(`DELETE FROM report_matches WHERE report_id = ? AND set_id NOT IN (${marks})`)
-        .run(reportId, ...unique);
-      d.prepare(`DELETE FROM report_classification_gaps WHERE report_id = ? AND set_id NOT IN (${marks})`)
-        .run(reportId, ...unique);
-    } else {
-      d.prepare('DELETE FROM report_matches WHERE report_id = ?').run(reportId);
-      d.prepare('DELETE FROM report_classification_gaps WHERE report_id = ?').run(reportId);
-    }
-  });
-  tx();
+  const removeSet = d.prepare('DELETE FROM report_sets WHERE report_id = ? AND set_id = ?');
+  const removeMatches = d.prepare('DELETE FROM report_matches WHERE report_id = ? AND set_id = ?');
+  const removeGaps = d.prepare('DELETE FROM report_classification_gaps WHERE report_id = ? AND set_id = ?');
+  const insert = d.prepare('INSERT INTO report_sets(report_id, set_id, added_at) VALUES (?, ?, ?)');
+  for (const setId of previous) {
+    if (next.has(setId)) continue;
+    removeSet.run(reportId, setId);
+    removeMatches.run(reportId, setId);
+    removeGaps.run(reportId, setId);
+  }
+  for (const setId of next) {
+    if (!previous.has(setId)) insert.run(reportId, setId, now);
+  }
 }
 
-/** Синхронизировать settings.models с фактическим снимком наборов. */
-function syncModelsFromSets(reportId) {
-  const report = getReportRow(reportId);
-  if (!report) return null;
-  const sets = getReportSets(reportId);
+function modelsFromSets(sets) {
   const byModel = new Map();
   for (const set of sets) {
     const key = String(set.model_id || '');
@@ -453,10 +459,17 @@ function syncModelsFromSets(reportId) {
       byModel.set(key, set);
     }
   }
-  const models = [...byModel.values()].map((set) => ({
+  return [...byModel.values()].map((set) => ({
     modelId: set.model_id,
     modelName: set.model_name || '',
   }));
+}
+
+/** Синхронизировать сохранённые настройки с полным снимком отчёта. */
+function syncModelsFromSets(reportId) {
+  const report = getReportRow(reportId);
+  if (!report) return;
+  const models = modelsFromSets(getReportSets(reportId));
   const settings = normalizeSettings(parseJson(report.settings_json, {}));
   settings.models = models;
   db.getDb().prepare('UPDATE reports SET settings_json = ? WHERE report_id = ?')
@@ -482,21 +495,12 @@ export function touchReport(reportId, { needsRecalc = null } = {}) {
 }
 
 /** Совпадают ли текущие наборы отчёта со свежайшими наборами выбранных моделей. */
-export function newerSetsForReport(reportId) {
-  const report = getReport(reportId);
-  if (!report) return [];
-  const current = new Map();
-  for (const set of getReportSets(reportId)) {
-    if (!set.model_id) continue;
-    const prev = current.get(set.model_id);
-    if (!prev || Number(set.version_index || 0) > Number(prev.version_index || 0)) current.set(set.model_id, set);
-  }
+export function newerSetsForReport(reportId, source = activeReportSource(), sets = getActiveReportSets(reportId, source)) {
   const result = [];
-  for (const model of report.settings.models) {
-    const latest = latestSetForModel(model.modelId);
+  for (const model of modelsFromSets(sets)) {
+    const latest = latestSetForModel(model.modelId, source);
     if (!latest) continue;
-    const active = current.get(model.modelId);
-    if (!active || active.set_id !== latest.set_id) {
+    if (!sets.some((set) => set.set_id === latest.set_id)) {
       result.push({
         modelId: model.modelId,
         modelName: latest.model_name || model.modelName,
@@ -539,16 +543,16 @@ function sheetPositionCounts(reportId, positionsTotal = 0) {
   }
 }
 
-export function reportSummary(report) {
+export function reportSummary(report, source = activeReportSource(), sets = getActiveReportSets(report.id, source)) {
   const d = db.getDb();
   const positions = d.prepare('SELECT COUNT(*) AS n FROM report_positions WHERE report_id = ?').get(report.id)?.n ?? 0;
-  const sets = getReportSets(report.id);
-  const newer = newerSetsForReport(report.id);
+  const newer = newerSetsForReport(report.id, source, sets);
   const counts = sheetPositionCounts(report.id, positions);
   const enabledPositions = [...counts.values()].reduce((sum, count) => sum + (Number(count.enabled) || 0), 0);
   const versions = db.reportVersionStats(report.id);
   return {
     ...report,
+    settings: { ...report.settings, models: modelsFromSets(sets) },
     positionsCount: positions,
     enabledPositionsCount: enabledPositions,
     sheets: (report.settings?.sheets || []).map((sheet) => {
@@ -571,9 +575,12 @@ export function reportSummary(report) {
 
 export function getReportDetail(reportId) {
   const report = requireReport(reportId);
+  const source = activeReportSource();
+  const sets = getActiveReportSets(reportId, source);
   return {
-    report: reportSummary(report),
-    sets: getReportSets(reportId),
+    source,
+    report: reportSummary(report, source, sets),
+    sets,
     // Непрозрачная версия исходных данных отчёта: клиент/сервер используют её
     // как ключ кэша вычисляемых данных (см. report-cache.mjs).
     dataVersion: reportDataVersion(reportId),
@@ -827,13 +834,13 @@ function desiredModels(input) {
  * модели; при изменении состава/версий отчёт помечается «требуется пересчёт».
  * Возвращает { report, setsChanged }.
  */
-export function setReportModels(reportId, modelsInput) {
+export function setReportModels(reportId, modelsInput, source = activeReportSource()) {
   const report = requireReport(reportId);
   const models = desiredModels(modelsInput);
   const missing = [];
   const sets = [];
   for (const model of models) {
-    const set = latestSetForModel(model.modelId);
+    const set = latestSetForModel(model.modelId, source);
     if (!set) {
       missing.push(model.modelName || model.modelId);
       continue;
@@ -843,32 +850,39 @@ export function setReportModels(reportId, modelsInput) {
   if (missing.length) {
     throw new ApiError(409, 'model_not_synced', `Нет синхронизированных данных: ${missing.join(', ')}`, { models: missing });
   }
-  const before = new Set(getReportSetIds(reportId));
+  const before = new Set(getActiveReportSets(reportId, source).map((set) => set.set_id));
   const after = new Set(sets.map((set) => set.set_id));
-  const changed = before.size !== after.size || [...after].some((id) => !before.has(id));
-  replaceReportSets(reportId, [...after]);
-  const current = normalizeSettings(report.settings);
-  current.models = sets.map((set) => ({ modelId: set.model_id, modelName: set.model_name || '' }));
-  db.getDb().prepare('UPDATE reports SET settings_json = ?, needs_recalc = ?, updated_at = ? WHERE report_id = ?')
-    .run(JSON.stringify(current), changed ? 1 : (report.needsRecalc ? 1 : 0), nowIso(), Number(reportId));
-  log.info('выбор моделей отчёта обновлён', { reportId: Number(reportId), models: current.models.length, changed });
-  return { report: getReportDetail(reportId), setsChanged: changed };
+  const addedSetIds = [...after].filter((id) => !before.has(id));
+  const changed = before.size !== after.size || addedSetIds.length > 0;
+  if (changed) {
+    db.getDb().transaction(() => {
+      replaceReportSets(reportId, before, after);
+      syncModelsFromSets(reportId);
+      touchReport(reportId, { needsRecalc: report.needsRecalc || addedSetIds.length > 0 });
+    })();
+  }
+  log.info('выбор моделей отчёта обновлён', { reportId: Number(reportId), source, models: sets.length, changed });
+  return { report: getReportDetail(reportId), setsChanged: changed, addedSetIds, wasDirty: report.needsRecalc };
 }
 
 /** «Обновить отчёт»: перевести снимок на свежие наборы выбранных моделей. */
 export function refreshReportSets(reportId) {
-  const report = requireReport(reportId);
+  requireReport(reportId);
+  const source = activeReportSource();
+  const current = getActiveReportSets(reportId, source);
   const sets = [];
-  for (const model of report.settings.models) {
-    const set = latestSetForModel(model.modelId);
+  for (const model of modelsFromSets(current)) {
+    const set = latestSetForModel(model.modelId, source);
     if (set) sets.push(set);
   }
-  const before = new Set(getReportSetIds(reportId));
+  const before = new Set(current.map((set) => set.set_id));
   const changed = before.size !== sets.length || sets.some((set) => !before.has(set.set_id));
   if (changed) {
-    replaceReportSets(reportId, sets.map((set) => set.set_id));
-    markNeedsRecalc(reportId, true);
-    touchReport(reportId, { needsRecalc: true });
+    db.getDb().transaction(() => {
+      replaceReportSets(reportId, before, new Set(sets.map((set) => set.set_id)));
+      syncModelsFromSets(reportId);
+      touchReport(reportId, { needsRecalc: true });
+    })();
   }
   log.info('снимок отчёта обновлён', { reportId: Number(reportId), changed, sets: sets.length });
   return { report: getReportDetail(reportId), changed };

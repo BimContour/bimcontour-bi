@@ -3,8 +3,7 @@
  * Лист «Помещения»: перечень помещений из BIM-модели + SVG-план этажа.
  * Корпус/этаж выбираются в селекторах плана и чипами «Корпус» над таблицей:
  * таблица показывает помещения этого этажа, план — его геометрию. Клик по
- * комнате на плане подсвечивает и прокручивает строку таблицы; клик по строке
- * подсвечивает комнату на плане. 3D-вьюера на листе нет (как в отчёте).
+ * комнате подсвечивает её в таблице, на плане и в 3D-вьюере.
  */
 import { computed, ref, watch } from 'vue'
 
@@ -14,6 +13,7 @@ import PremisesTable from '@/components/semantic/PremisesTable.vue'
 import SheetHeader from '@/components/semantic/SheetHeader.vue'
 import {
   floorLabel,
+  modelElementKey,
   normalizeRoomRow,
   planItemKey,
   premiseFloors,
@@ -21,6 +21,9 @@ import {
 } from '@/components/semantic/planUtils'
 import EmptyState from '@/components/common/EmptyState.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
+import RowsSplitPane from '@/components/common/RowsSplitPane.vue'
+import LinkedSheetViewer from './LinkedSheetViewer.vue'
+import { useLinkedSelection } from './useLinkedSelection'
 
 const SPLIT_KEY = 'bimcontour:reports:split-premises'
 
@@ -41,6 +44,7 @@ const {
 
 const tableRef = ref(null)
 const selectedKey = ref('')
+const { keys, setLinkedSelection, clearLinkedSelection } = useLinkedSelection()
 
 /* ---- нормализация строк и этажей ---- */
 const allRooms = computed(() => rows.value.map((row, index) => normalizeRoomRow(row, index)))
@@ -83,12 +87,12 @@ const tableBadge = computed(() => {
 
 /* ---- выбор строки/комнаты ---- */
 watch([planBuilding, planFloor], () => {
-  selectedKey.value = ''
+  if (!filteredRooms.value.some((row) => row.key === selectedKey.value)) clearRoomSelection()
   tableRef.value?.resetAll?.()
 })
 
 watch(setIdsKey, () => {
-  selectedKey.value = ''
+  clearRoomSelection()
   tableRef.value?.resetAll?.()
 })
 
@@ -97,14 +101,34 @@ watch(
   allRooms,
   (rooms) => {
     if (!selectedKey.value) return
-    if (!rooms.some((row) => row.key === selectedKey.value)) selectedKey.value = ''
+    if (!rooms.some((row) => row.key === selectedKey.value)) clearRoomSelection()
   },
   { immediate: true },
 )
 
 function onRoomSelect(row) {
   if (!row) return
-  selectedKey.value = selectedKey.value === row.key ? '' : row.key
+  if (selectedKey.value === row.key) return clearRoomSelection()
+  selectedKey.value = row.key
+  setLinkedSelection([row], row.name)
+}
+
+function clearRoomSelection() {
+  selectedKey.value = ''
+  clearLinkedSelection()
+}
+
+function onViewerSelect(items) {
+  if (!items.length) return clearRoomSelection()
+  const wanted = new Set(items.map(modelElementKey).filter(Boolean))
+  const row = allRooms.value.find((item) => wanted.has(modelElementKey(item)))
+  if (row) {
+    planBuilding.value = row.building
+    planFloor.value = row.floor
+    tableRef.value?.resetAll?.()
+  }
+  selectedKey.value = row?.key || ''
+  setLinkedSelection(items, row?.name)
 }
 
 /** Фильтр «Корпус» в заголовке таблицы меняет корпус плана (и его первый этаж). */
@@ -125,19 +149,15 @@ function onTableFloorChange(nextFloor) {
 }
 
 function onPlanSelect(item) {
-  if (!item) {
-    selectedKey.value = ''
-    return
-  }
+  if (!item) return clearRoomSelection()
   if (String(item.category || '') !== 'Помещение') return
   const key = planItemKey(item)
   if (!key) return
   // Симметрично таблице: повторный клик по уже выбранной комнате снимает выделение.
-  if (selectedKey.value === key) {
-    selectedKey.value = ''
-    return
-  }
-  selectedKey.value = key
+  if (selectedKey.value === key) return clearRoomSelection()
+  const row = allRooms.value.find((room) => room.key === key)
+  selectedKey.value = row?.key || ''
+  setLinkedSelection([item], row?.name || item.label)
   // Сбрасываем поиск и фильтры, чтобы выбранная комната точно была видна в таблице.
   tableRef.value?.resetAll?.()
 }
@@ -218,21 +238,36 @@ const emptyText = computed(() => {
       </template>
 
       <template #second>
-        <section class="pbi-card premises-page__plan">
-          <FloorPlan
-            :report-id="reportId"
-            page="premises"
-            :set-ids="setIdsKey"
-            :buildings="planBuildings"
-            :floors="floors"
-            v-model:building="planBuilding"
-            v-model:floor="planFloor"
-            :legend="pageLegend"
-            :selected-key="selectedKey"
-            title="План помещений"
-            @select="onPlanSelect"
-          />
-        </section>
+        <RowsSplitPane
+          class="premises-page__right"
+          storage-key="bimcontour:reports:split-premises-plan-viewer"
+          :default-ratio="0.5" :min-first="180" :min-second="220"
+          label="Высота плана и 3D-вьюера"
+        >
+          <template #first>
+            <section class="pbi-card premises-page__plan">
+              <FloorPlan
+                :report-id="reportId"
+                page="premises"
+                :set-ids="setIdsKey"
+                :buildings="planBuildings"
+                :floors="floors"
+                v-model:building="planBuilding"
+                v-model:floor="planFloor"
+                :legend="pageLegend"
+                :selected-keys="keys"
+                :selectable-categories="['Помещение']"
+                title="План помещений"
+                @select="onPlanSelect"
+              />
+            </section>
+          </template>
+          <template #second>
+            <section class="pbi-card premises-page__plan sheet-viewer">
+              <LinkedSheetViewer :footprints="data?.footprints" @select="onViewerSelect" />
+            </section>
+          </template>
+        </RowsSplitPane>
       </template>
     </SplitPane>
   </div>
@@ -271,7 +306,7 @@ const emptyText = computed(() => {
     height: 560px;
     flex: none;
   }
-  .premises-page__plan {
+  .premises-page__right {
     flex: none;
     height: 520px;
   }

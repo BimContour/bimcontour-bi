@@ -14,6 +14,7 @@ import BimContourViewer from '@/components/bimcontour-viewer/BimContourViewer.vu
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
 import BimContourElementProperties from '@/components/general/BimContourElementProperties.vue'
+import { roomFootprintGeometry } from '@/components/bimcontour-viewer/core/room-footprints'
 
 /*
  * 3D-просмотр второго источника данных. Геометрия (меши или габаритные боксы)
@@ -24,9 +25,13 @@ import BimContourElementProperties from '@/components/general/BimContourElementP
 const props = defineProps({
   /** Срез «Корпус»: '' — все корпуса, иначе только элементы выбранного корпуса. */
   building: { type: String, default: '' },
+  linked: { type: Boolean, default: false },
+  footprints: { type: Array, default: () => [] },
 })
+const emit = defineEmits(['element-select'])
 
 const nativeModels = computed(() => selectedSyncedModels().filter((model) => isNativeSet(model)))
+const versionIds = computed(() => nativeModels.value.map(({ versionId }) => versionId).filter(Boolean))
 const dataKey = computed(() => nativeModels.value
   .map((model) => `${model.setId ?? ''}:${model.versionId ?? ''}`)
   .join('|'))
@@ -55,14 +60,20 @@ const buildingFilterLoading = ref(false)
 const buildingFilterError = ref('')
 let buildingSeq = 0
 
+const sceneItems = computed(() => {
+  if (!props.footprints.length) return geometryItems.value
+  const existing = new Set(geometryItems.value.map((item) => `${item.modelVersionId}:${item.elNum}`))
+  const missing = props.footprints.filter((item) => !existing.has(`${item.modelVersionId}:${item.elNum}`))
+  return [...geometryItems.value, ...missing.map(roomFootprintGeometry).filter(Boolean)]
+})
 const visibleItems = computed(() => {
-  if (!allowedKeys.value) return geometryItems.value
-  return geometryItems.value.filter((item) => allowedKeys.value.has(`${item.modelVersionId}:${item.elNum}`))
+  if (!allowedKeys.value) return sceneItems.value
+  return sceneItems.value.filter((item) => allowedKeys.value.has(`${item.modelVersionId}:${item.elNum}`))
 })
 const modelsTotal = computed(() => nativeModels.value.length)
 const sceneElements = computed(() => visibleItems.value.length || loadedElements.value)
 const emptyReason = computed(() => {
-  if (nativeModels.value.length && !geometryItems.value.length) {
+  if (nativeModels.value.length && !sceneItems.value.length) {
     return {
       title: 'Геометрия модели не выгружена',
       text: 'В BimContour Storage есть только табличные данные этой версии. Включите передачу геометрии в окне плагина BimContour Exporter, повторите выгрузку в Revit и обновите данные отчёта. Матрица и «Элементы статьи» работают и без 3D.',
@@ -173,6 +184,10 @@ watch(buildingFilterKey, () => {
 }, { immediate: true })
 
 function onSelect(payload) {
+  if (props.linked) {
+    emit('element-select', Array.isArray(payload) ? payload : [])
+    return
+  }
   onViewerSelect(Array.isArray(payload) ? payload : [])
 }
 
@@ -278,6 +293,7 @@ function goModels() {
           <BimContourViewer
             ref="viewerRef"
             :items="visibleItems"
+            :version-ids="versionIds"
             :selection="selection"
             @select="onSelect"
             @ready="onReady"

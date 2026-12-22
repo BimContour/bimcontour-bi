@@ -8,6 +8,7 @@ import { getColumnNames } from './catalog.mjs';
 import * as db from './db.mjs';
 import * as dwh from './sources/dwh.mjs';
 import * as bimcontour from './sources/bimcontour.mjs';
+import { SNAPSHOT_PLAN_FIELDS } from './semantic/snapshot-plan-data.mjs';
 import { loadSeedMeta, computeFieldUnion } from './seeds.mjs';
 import { toNumber, toText } from './matcher.mjs';
 import { allPositionsFieldUnion } from './positions.mjs';
@@ -426,7 +427,8 @@ async function syncItem(job, item, idx, options) {
   job.setStage('prepare', `${item.modelName}: подготовка набора полей`);
   const meta = loadSeedMeta();
   // Поля нужны всем отчётам сразу: в выборку попадает union условий/формул/колонок.
-  const { fields, batches } = computeFieldUnion([], meta, allPositionsFieldUnion());
+  const planFields = options.source === 'bimcontour' ? [...SNAPSHOT_PLAN_FIELDS, 'Plan.Kind'] : SNAPSHOT_PLAN_FIELDS;
+  const { fields, batches } = computeFieldUnion([], meta, [...allPositionsFieldUnion(), ...planFields]);
   // Catalog is informational only: Tangl returns requested properties even when columnNames does not list them.
   try {
     const availableNames = options.source === 'dwh'
@@ -551,10 +553,11 @@ async function syncItem(job, item, idx, options) {
 
   // ---- join ----------------------------------------------------------------
   job.setStage('join', `${item.modelName}: склейка по Guid`);
-  const elements = [...rowsByGuid.values()];
-  if (expectedCount && elements.length !== expectedCount) {
-    job.addLog('warn', `Количество элементов ${elements.length} не совпадает с totalElementsCount ${expectedCount}`);
+  const joined = [...rowsByGuid.values()];
+  if (expectedCount && joined.length !== expectedCount) {
+    job.addLog('warn', `Количество элементов ${joined.length} не совпадает с totalElementsCount ${expectedCount}`);
   }
+  const elements = options.source === 'bimcontour' ? joined.filter((row) => row['Plan.Kind'] !== 'grid') : joined;
   if (!elements.length) {
     throw new ApiError(502, 'empty_table', 'Данные версии ещё не готовы или пусты: getTable вернул 0 валидных строк — повторите «Обновить данные» позже');
   }

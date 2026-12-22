@@ -56,6 +56,10 @@ function toggle() {
         <span class="props-row__name" :title="node.label">{{ node.label }}</span>
         <template v-if="node.isGroup">
           <span class="props-row__count" :title="`Параметров внутри: ${childCount}`">({{ childCount }})</span>
+          <template v-if="node.value">
+            <span class="props-row__eq" aria-hidden="true">=</span>
+            <span class="props-row__value" :title="node.value">{{ node.value }}</span>
+          </template>
         </template>
         <template v-else>
           <span class="props-row__eq" aria-hidden="true">=</span>

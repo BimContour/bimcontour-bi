@@ -67,8 +67,6 @@ export const api = {
   reportCreate: (payload) => call('reportCreate', [payload]),
   reportUpdate: (reportId, payload) => call('reportUpdate', [reportId, payload]),
   reportDataSources: (reportId) => call('reportDataSources', [reportId]),
-  reportUploadRevitCsv: (reportId, name, file) => call('reportUploadRevitCsv', [reportId, name, file]),
-  reportDeleteRevitCsv: (reportId, name) => call('reportDeleteRevitCsv', [reportId, name]),
   reportUploadProductExplication: (reportId, name, file) =>
     call('reportUploadProductExplication', [reportId, name, file]),
   reportDeleteProductExplication: (reportId) =>
@@ -76,7 +74,7 @@ export const api = {
   reportSheetCreate: (reportId, name) => call('reportSheetCreate', [reportId, name]),
   reportSheetRename: (reportId, sheetId, name) => call('reportSheetRename', [reportId, sheetId, name]),
   reportSheetDelete: (reportId, sheetId) => call('reportSheetDelete', [reportId, sheetId]),
-  reportModels: (reportId, models) => call('reportModels', [reportId, models]),
+  reportModels: (reportId, models, source) => call('reportModels', [reportId, models, source]),
   reportRecalculate: (reportId) => call('reportRecalculate', [reportId]),
   reportRefresh: (reportId) => call('reportRefresh', [reportId]),
   reportVersions: (reportId) => call('reportVersions', [reportId]),
@@ -93,9 +91,11 @@ export const api = {
   reportPage: (params) => call('reportPage', [params]),
   reportPageElements: (params) => call('reportPageElements', [params]),
   reportPlan: (params) => call('reportPlan', [params]),
+  tanglPlanElements: (params) => call('tanglPlanElements', [params]),
 
   viewerSession: (versionId) => call('viewerSession', [versionId]),
   bimcontourGeometry: (params) => call('bimcontourGeometry', [params]),
+  bimcontourLevels: (versionId) => call('bimcontourLevels', [versionId]),
   bimcontourElement: (params) => call('bimcontourElement', [params]),
 }
 

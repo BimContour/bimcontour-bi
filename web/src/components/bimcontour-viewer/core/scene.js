@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { createLevelGuides, disposeLevelGuides } from '../../common/viewer-level-guides.js'
+import { measurementPosition } from '../../common/measurement-position.js'
 import {
   boundsMetrics,
   categoryColor,
@@ -19,10 +21,19 @@ const SELECTION_COLOR = 0x118dff
  * stays thin and the scene can also be used from plain JavaScript.
  */
 export class BimContourScene {
-  constructor(container, { onPick, onReady } = {}) {
+  constructor(container, { onPick, onReady, onMeasure, onMeasurePosition } = {}) {
     this.container = container
     this.onPick = onPick || (() => {})
     this.onReady = onReady || (() => {})
+    this.onMeasure = onMeasure || (() => {})
+    this.onMeasurePosition = onMeasurePosition || (() => {})
+    this.measuring = false
+    this.measurePoints = []
+    this.measureMidpoint = new THREE.Vector3()
+    this.measureProjected = new THREE.Vector3()
+    this.lastMeasurePosition = null
+    this.levelElevations = []
+    this.levelGuides = null
     this.items = []
     this.pickables = []
     this.materials = new Map()
@@ -64,9 +75,18 @@ export class BimContourScene {
     this.selectionGroup = new THREE.Group()
     this.selectionGroup.name = 'bimcontour-selection'
     this.scene.add(this.selectionGroup)
+    const rulerGeometry = new THREE.BufferGeometry()
+    this.rulerLine = new THREE.Line(rulerGeometry, new THREE.LineBasicMaterial({ color: 0x006fbc, depthTest: false }))
+    this.rulerMarkers = new THREE.Points(rulerGeometry, new THREE.PointsMaterial({
+      color: 0x006fbc, size: 8, sizeAttenuation: false, depthTest: false,
+    }))
+    this.rulerLine.renderOrder = 1000
+    this.rulerMarkers.renderOrder = 1001
+    this.scene.add(this.rulerLine, this.rulerMarkers)
 
     this.pointerDown = null
     this.handlePointerDown = (event) => {
+      if (event.button !== 0) return
       this.pointerDown = { x: event.clientX, y: event.clientY }
     }
     this.handlePointerUp = (event) => {
@@ -86,6 +106,7 @@ export class BimContourScene {
       if (this.disposed) return
       this.controls.update()
       this.renderer.render(this.scene, this.camera)
+      this.updateMeasurePosition()
     })
   }
 
@@ -98,16 +119,18 @@ export class BimContourScene {
     this.camera.updateProjectionMatrix()
   }
 
-  materialFor(color) {
-    let material = this.materials.get(color)
+  materialFor(color, footprint = false) {
+    const key = footprint ? `room:${color}` : color
+    let material = this.materials.get(key)
     if (!material) {
       material = new THREE.MeshStandardMaterial({
         color,
         roughness: 0.78,
         metalness: 0.04,
         side: THREE.DoubleSide,
+        ...(footprint ? { transparent: true, opacity: 0.28, depthWrite: false } : {}),
       })
-      this.materials.set(color, material)
+      this.materials.set(key, material)
     }
     return material
   }
@@ -129,6 +152,7 @@ export class BimContourScene {
    */
   setItems(items) {
     if (this.disposed) return
+    this.setMeasuring(this.measuring)
     this.clearItems()
     this.items = Array.isArray(items) ? items : []
     const boxGroups = new Map()
@@ -145,10 +169,11 @@ export class BimContourScene {
           geometry.computeVertexNormals()
           geometry.computeBoundingBox()
           geometry.computeBoundingSphere()
-          const mesh = new THREE.Mesh(geometry, this.materialFor(color))
+          const mesh = new THREE.Mesh(geometry, this.materialFor(color, item.roomFootprint))
           mesh.userData.item = item
           this.root.add(mesh)
           this.pickables.push(mesh)
+          continue
         } catch {
           // A malformed mesh falls back to its bounds box below when they are present.
         }
@@ -180,6 +205,7 @@ export class BimContourScene {
     }
 
     this.bounds = unionBounds(this.items)
+    this.setLevels(this.levelElevations)
     this.fit()
     let triangles = 0
     for (const item of this.items) triangles += Number(item.triangles) || 0
@@ -247,9 +273,45 @@ export class BimContourScene {
     if (bounds) this.fit(bounds)
   }
 
+  setMeasuring(active) {
+    this.measuring = active
+    this.measurePoints = []
+    this.drawMeasurement()
+  }
+
+  setLevels(elevations) {
+    this.levelElevations = elevations
+    disposeLevelGuides(this.levelGuides)
+    this.levelGuides = createLevelGuides(this.bounds, elevations)
+    if (this.levelGuides) this.scene.add(this.levelGuides)
+  }
+
+  drawMeasurement() {
+    const geometry = new THREE.BufferGeometry().setFromPoints(this.measurePoints)
+    this.rulerLine.geometry.dispose()
+    this.rulerLine.geometry = geometry
+    this.rulerMarkers.geometry = geometry
+    this.rulerLine.visible = this.measurePoints.length === 2
+    this.rulerMarkers.visible = this.measurePoints.length > 0
+    const [a, b] = this.measurePoints
+    if (b) this.measureMidpoint.copy(a).lerp(b, 0.5)
+    this.onMeasure(this.measurePoints.length, b ? a.distanceTo(b) : null)
+    this.updateMeasurePosition()
+  }
+
+  updateMeasurePosition() {
+    const position = this.measurePoints.length === 2 ? measurementPosition(
+      this.measureProjected.copy(this.measureMidpoint).project(this.camera),
+      this.renderer.domElement.clientWidth, this.renderer.domElement.clientHeight,
+    ) : null
+    if (position?.x === this.lastMeasurePosition?.x && position?.y === this.lastMeasurePosition?.y) return
+    this.lastMeasurePosition = position
+    this.onMeasurePosition(position)
+  }
+
   pick(event, additive) {
     if (!this.pickables.length) {
-      if (!additive) this.onPick(null, false)
+      if (!additive && !this.measuring) this.onPick(null, false)
       return
     }
     const rect = this.renderer.domElement.getBoundingClientRect()
@@ -261,6 +323,12 @@ export class BimContourScene {
     this.raycaster ||= new THREE.Raycaster()
     this.raycaster.setFromCamera(pointer, this.camera)
     const hit = this.raycaster.intersectObjects(this.pickables, false)[0]
+    if (this.measuring) {
+      if (!hit) return
+      this.measurePoints = this.measurePoints.length === 1 ? [this.measurePoints[0], hit.point] : [hit.point]
+      this.drawMeasurement()
+      return
+    }
     let item = null
     if (hit?.object) {
       if (Array.isArray(hit.object.userData.instances)) item = hit.object.userData.instances[hit.instanceId] || null
@@ -278,6 +346,10 @@ export class BimContourScene {
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp)
     this.clearItems()
     this.selectionGroup.clear()
+    this.rulerLine.geometry.dispose()
+    this.rulerLine.material.dispose()
+    this.rulerMarkers.material.dispose()
+    disposeLevelGuides(this.levelGuides)
     this.controls.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()

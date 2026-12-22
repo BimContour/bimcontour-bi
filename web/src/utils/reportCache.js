@@ -239,8 +239,8 @@ export function generalCacheKey({ reportId, sheetId, setIds, building } = {}) {
 }
 
 /** Ключ кэша детального листа: page:${reportId}:${page}:${setIds sorted}. */
-export function pageCacheKey({ reportId, page, setIds } = {}) {
-  return `page:${reportId ?? ''}:${page || ''}:${normalizeSetIds(setIds).join(',')}`
+export function pageCacheKey({ reportId, page, setIds, source = 'tangl' } = {}) {
+  return `page:${reportId ?? ''}:${page || ''}:${normalizeSetIds(setIds).join(',')}:${source}`
 }
 
 /** Ключ кэша индекса статей: selection-index:${reportId}:${sheetId}:${setIds sorted}:${building}. */

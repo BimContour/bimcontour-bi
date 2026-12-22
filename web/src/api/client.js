@@ -311,17 +311,6 @@ export const api = {
     }),
   reportDataSources: (reportId) =>
     request(`/reports/${encodeURIComponent(reportId)}/data-sources`, { timeout: 60000 }),
-  reportUploadRevitCsv: (reportId, name, file) =>
-    requestBinary(
-      `/reports/${encodeURIComponent(reportId)}/data-sources/revit-csv` + qs({ name }),
-      { method: 'POST', body: file, timeout: 180000 },
-    ),
-  reportDeleteRevitCsv: (reportId, name = '') =>
-    request(
-      `/reports/${encodeURIComponent(reportId)}/data-sources/revit-csv` +
-        qs({ name: name || undefined }),
-      { method: 'DELETE', timeout: 60000 },
-    ),
   reportUploadProductExplication: (reportId, name, file) =>
     requestBinary(
       `/reports/${encodeURIComponent(reportId)}/data-sources/product-explication` + qs({ name }),
@@ -349,10 +338,10 @@ export const api = {
       method: 'DELETE',
       timeout: 60000,
     }),
-  reportModels: (reportId, models = []) =>
+  reportModels: (reportId, models = [], source) =>
     request(`/reports/${encodeURIComponent(reportId)}/models`, {
       method: 'PUT',
-      body: { models },
+      body: { models, source },
       timeout: 600000,
     }),
   reportRecalculate: (reportId) =>
@@ -505,12 +494,15 @@ export const api = {
         }),
       { timeout: 180000 },
     ),
+  tanglPlanElements: ({ reportId, setIds }) =>
+    request(`/reports/${encodeURIComponent(reportId)}/tangl-plan-elements` + qs({ setIds })),
 
   /* --- вьюер --- */
   viewerSession: (versionId) =>
     request(`/viewer/session${qs({ versionId })}`, { timeout: 30000 }),
   bimcontourGeometry: ({ versionId, offset = 0, limit = 2000 } = {}) =>
     request(`/viewer/bimcontour/geometry${qs({ versionId, offset, limit })}`, { timeout: 120000 }),
+  bimcontourLevels: (versionId) => request(`/viewer/bimcontour/levels${qs({ versionId })}`),
   bimcontourElement: ({ versionId, guid, elNum } = {}) =>
     request(`/viewer/bimcontour/element${qs({ versionId, guid, elNum })}`, { timeout: 30000 }),
 }

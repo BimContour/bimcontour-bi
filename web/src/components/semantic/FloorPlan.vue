@@ -7,16 +7,19 @@
  * предупреждения/пусто/ошибка. Клик по помещению/двери эмитит `select` (или null по пустому месту).
  * Колесо мыши / кнопки меняют масштаб, левая кнопка мыши перемещает увеличенный план.
  */
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 
 import { api } from '@/api'
+import { apiState } from '@/api/state'
 import { appState } from '@/stores/app'
 import { getCachedReport, putCachedReport } from '@/utils/reportCache'
+import { formatDistance } from '@/utils/format'
 import {
   floorLabel,
   normalizeFloor,
   planItemInfo,
   planItemKey,
+  planLabelLines,
 } from '@/components/semantic/planUtils'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
@@ -34,6 +37,7 @@ const props = defineProps({
   legend: { type: Array, default: () => [] },
   /** Ключ выбранного элемента плана (planItemKey) для подсветки. */
   selectedKey: { type: String, default: '' },
+  selectedKeys: { type: Array, default: () => [] },
   title: { type: String, default: 'План этажа' },
   /** Категории, по которым можно кликать. */
   selectableCategories: { type: Array, default: () => ['Помещение', 'Дверь'] },
@@ -43,17 +47,117 @@ const emit = defineEmits(['update:building', 'update:floor', 'select'])
 
 const ROOM_DEFAULT_FILL = '#D9D9D9'
 const DOOR_DEFAULT_FILL = '#b3b0ad'
+const LABEL_CATEGORIES = [
+  { category: 'Помещение', label: 'Помещения' },
+  { category: 'Дверь', label: 'Двери' },
+  { category: 'Стена', label: 'Стены' },
+]
+const shownLabels = ref(LABEL_CATEGORIES.map(({ category }) => category))
 
 const plan = ref(null)
 const loading = ref(false)
 const error = ref('')
 const hoveredKey = ref('')
 const loadSeq = ref(0)
+const rulerActive = ref(false)
+const rulerPoints = ref([])
+const rulerDistance = computed(() => {
+  const [a, b] = rulerPoints.value
+  return b ? formatDistance(Math.hypot(b.x - a.x, b.y - a.y) / 100) : ''
+})
+const rulerMidpoint = computed(() => {
+  const [a, b] = rulerPoints.value
+  return b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : null
+})
+const rulerHint = computed(() => rulerDistance.value || (
+  rulerPoints.value.length ? 'Укажите вторую точку' : 'Укажите первую точку'
+))
+watch(plan, () => { rulerPoints.value = [] })
+
+function toggleRuler() {
+  rulerActive.value = !rulerActive.value
+  rulerPoints.value = []
+}
+
+function measurePlanClick(event) {
+  if (!rulerActive.value) return
+  event.stopPropagation()
+  const transform = event.currentTarget.getScreenCTM()
+  if (!transform) return
+  const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse())
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  const point = { x, y }
+  rulerPoints.value = rulerPoints.value.length === 1 ? [rulerPoints.value[0], point] : [point]
+}
+const planPanel = ref(null)
+const fullscreenButton = ref(null)
+const nativeFullscreen = ref(false)
+const overlayFullscreen = ref(false)
+const isFullscreen = computed(() => nativeFullscreen.value || overlayFullscreen.value)
+const fullscreenLabel = computed(() => isFullscreen.value ? 'Выйти из полноэкранного режима' : 'Развернуть план на весь экран')
+
+function syncFullscreen() {
+  nativeFullscreen.value = Boolean(planPanel.value && document.fullscreenElement === planPanel.value)
+}
+
+async function closeFullscreen() {
+  overlayFullscreen.value = false
+  if (planPanel.value && document.fullscreenElement === planPanel.value) {
+    await document.exitFullscreen().catch(syncFullscreen)
+  }
+}
+
+async function toggleFullscreen() {
+  if (isFullscreen.value) {
+    await closeFullscreen()
+  } else {
+    try {
+      await planPanel.value.requestFullscreen()
+      syncFullscreen()
+    } catch {
+      // Use the entire viewport when the host does not allow browser fullscreen.
+      overlayFullscreen.value = true
+    }
+  }
+  await nextTick()
+  fullscreenButton.value?.focus({ preventScroll: true })
+}
+
+function onFullscreenEscape(event) {
+  if (event.key !== 'Escape') return
+  if (rulerActive.value && planPanel.value?.contains(document.activeElement)) {
+    toggleRuler()
+    return
+  }
+  if (!overlayFullscreen.value) return
+  event.preventDefault()
+  toggleFullscreen()
+}
+
+onMounted(() => {
+  document.addEventListener('fullscreenchange', syncFullscreen)
+  document.addEventListener('keydown', onFullscreenEscape)
+})
+onDeactivated(closeFullscreen)
+onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+  document.removeEventListener('keydown', onFullscreenEscape)
+  closeFullscreen()
+})
 
 /* ---------------------------------------------------------------- */
 /* масштаб плана                                                     */
 /* ---------------------------------------------------------------- */
 const viewportEl = ref(null)
+const viewportSize = ref([0, 0])
+watch(viewportEl, (element, _, onCleanup) => {
+  if (!element) return
+  const measure = () => { viewportSize.value = [element.clientWidth, element.clientHeight] }
+  const observer = new ResizeObserver(measure)
+  observer.observe(element)
+  measure()
+  onCleanup(() => observer.disconnect())
+})
 /** Уровни масштаба: 100% — план вписан в блок; дальше — увеличение с прокруткой. */
 const ZOOM_LEVELS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6]
 const zoomIndex = ref(0)
@@ -80,23 +184,83 @@ let suppressClickUntil = 0
 let previousBodyCursor = ''
 let previousBodyUserSelect = ''
 
+const planSource = computed(() => appState.status?.activeSource === 'bimcontour' ? 'bimcontour' : 'tangl')
+const active = ref(true)
+const modelScene = shallowRef(null)
+const modelLoading = ref(false)
+const modelError = ref('')
+const modelRetry = ref(0)
+const modelKey = computed(() => (
+  active.value && apiState.mode === 'live' && appState.status?.activeSource === 'tangl'
+    && props.reportId && props.setIds
+    ? JSON.stringify([props.reportId, props.setIds, appState.reportDataVersion || '', modelRetry.value])
+    : ''
+))
+const modelContours = computed(() => planSource.value === 'bimcontour' || plan.value?.geometrySource === 'tangl')
+const availableFloors = computed(() => {
+  const floors = new Map()
+  for (const entry of [...(modelScene.value?.floors || []), ...props.floors]) {
+    const key = JSON.stringify([entry.building, normalizeFloor(entry.floor)])
+    if (!floors.has(key)) floors.set(key, entry)
+  }
+  return [...floors.values()]
+})
+
+watch(modelKey, async (key, _, onCleanup) => {
+  let cancelled = false
+  let release
+  onCleanup(() => {
+    cancelled = true
+    release?.()
+  })
+  modelScene.value = null
+  modelError.value = ''
+  modelLoading.value = Boolean(key)
+  if (!key) return
+  const [reportId, setIds, dataVersion] = JSON.parse(key)
+  try {
+    const { acquireTanglPlan } = await import('./tangl-plan.js')
+    if (cancelled) return
+    const lease = acquireTanglPlan(reportId, setIds, dataVersion)
+    release = lease.release
+    const scene = await lease.result
+    if (cancelled) return
+    modelScene.value = scene
+    const first = scene?.floors[0]
+    if (first && !availableFloors.value.some((entry) => (
+      entry.building === props.building && normalizeFloor(entry.floor) === normalizeFloor(props.floor)
+    ))) {
+      emit('update:building', first.building)
+      emit('update:floor', first.floor)
+    }
+  } catch (error) {
+    if (!cancelled) modelError.value = error?.message || 'Не удалось загрузить модель Tangl.'
+  } finally {
+    if (!cancelled) modelLoading.value = false
+  }
+}, { immediate: true })
+
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
+
 const requestKey = computed(() =>
   [
     props.reportId ?? '',
     props.page || '',
+    planSource.value,
     props.setIds || '',
+    modelKey.value,
+    modelLoading.value,
     String(props.building || ''),
     normalizeFloor(props.floor),
-    // dataVersion меняется при обновлении Revit CSV/отчёта — план перечитывается,
+    // dataVersion меняется при обновлении отчёта — план перечитывается,
     // при неизменной версии F5 берёт план из IndexedDB (см. loadPlan).
     appState.reportDataVersion || '',
   ].join('\u0001'),
 )
 
 const buildingOptions = computed(() => {
-  const list = Array.isArray(props.buildings) && props.buildings.length
-    ? props.buildings.slice()
-    : [...new Set((props.floors || []).map((item) => item?.building).filter(Boolean))]
+  const list = [...new Set([...props.buildings, ...availableFloors.value.map((item) => item.building)].filter(Boolean))]
   const current = String(props.building || '')
   if (current && !list.includes(current)) list.unshift(current)
   return list
@@ -105,7 +269,7 @@ const buildingOptions = computed(() => {
 const floorOptions = computed(() => {
   const currentBuilding = String(props.building || '')
   const current = normalizeFloor(props.floor)
-  const options = (props.floors || [])
+  const options = availableFloors.value
     .filter((item) => item && String(item.building || '') === currentBuilding)
     .map((item) => ({
       value: normalizeFloor(item.floor),
@@ -119,7 +283,7 @@ const floorOptions = computed(() => {
 
 function onBuildingChange(event) {
   const next = String(event.target.value || '')
-  const firstFloor = (props.floors || []).find((item) => item && String(item.building || '') === next)
+  const firstFloor = availableFloors.value.find((item) => String(item.building || '') === next)
   emit('update:building', next)
   emit('update:floor', firstFloor ? normalizeFloor(firstFloor.floor) : '')
 }
@@ -132,8 +296,14 @@ async function loadPlan() {
   const seq = ++loadSeq.value
   const reportId = props.reportId
   const page = props.page
+  const source = planSource.value
   const building = String(props.building || '')
   const floor = normalizeFloor(props.floor)
+  if (!active.value || modelLoading.value) {
+    plan.value = null
+    loading.value = modelLoading.value
+    return
+  }
   // Новый корпус/этаж — показываем план целиком (масштаб и прокрутка сбрасываются).
   stopPan()
   zoomIndex.value = 0
@@ -151,10 +321,9 @@ async function loadPlan() {
     return
   }
   const dataVersion = appState.reportDataVersion || ''
-  const cacheKey = `plan:${reportId}:${page}:${building}:${floor}`
-  /* Клиентский кэш плана: версия данных включает подпись Revit CSV, поэтому
-     обновлённая выгрузка/пересчёт отчёта дают промах, а F5 — попадание. */
-  if (dataVersion) {
+  const cacheKey = JSON.stringify(['plan', reportId, page, building, floor, source,
+    source === 'bimcontour' ? props.setIds : ''])
+  if (dataVersion && source === 'bimcontour') {
     const cached = await getCachedReport(cacheKey, dataVersion)
     if (seq !== loadSeq.value) return
     if (cached && (appState.reportDataVersion || '') === dataVersion) {
@@ -171,18 +340,20 @@ async function loadPlan() {
   plan.value = null
   hoveredKey.value = ''
   try {
-    const result = await api.reportPlan({
-      reportId,
-      page,
-      setIds: props.setIds || undefined,
-      building,
-      floor,
-    })
+    let modelPlan
+    try {
+      modelPlan = modelScene.value?.plan(building, floor)
+    } catch (error) {
+      modelError.value = error?.message || 'Не удалось построить срез Tangl.'
+    }
+    const result = source === 'bimcontour'
+      ? await api.reportPlan({ reportId, page, setIds: props.setIds || undefined, building, floor })
+      : modelPlan
     if (seq !== loadSeq.value) return
     plan.value = result && typeof result === 'object' ? result : null
     /* В кэш пишем исходный ответ, а не reactive-прокси plan.value: IndexedDB
        не умеет structured clone прокси (DataCloneError). */
-    if (dataVersion && plan.value && (appState.reportDataVersion || '') === dataVersion) {
+    if (source === 'bimcontour' && dataVersion && plan.value && (appState.reportDataVersion || '') === dataVersion) {
       putCachedReport(cacheKey, dataVersion, result)
     }
     nextTick(() => {
@@ -229,6 +400,7 @@ const decorated = computed(() => {
 const rooms = computed(() => decorated.value.filter((item) => item.raw.category === 'Помещение'))
 const doors = computed(() => decorated.value.filter((item) => item.raw.category === 'Дверь'))
 const walls = computed(() => decorated.value.filter((item) => item.raw.category === 'Стена'))
+const axes = computed(() => plan.value?.axes || [])
 const windows = computed(() => decorated.value.filter((item) => item.raw.category === 'Окно'))
 const columns = computed(() => decorated.value.filter((item) => item.raw.category === 'Колонна'))
 const others = computed(() =>
@@ -267,11 +439,21 @@ const bounds = computed(() => {
   return { width: maxX || 1, height: maxY || 1 }
 })
 
+const viewBoxPadding = computed(() => {
+  const { width, height } = bounds.value
+  return Math.max(10, Math.max(width, height) * (axes.value.length ? 0.035 : 0.012))
+})
 const viewBox = computed(() => {
   const { width, height } = bounds.value
-  const pad = Math.max(10, Math.max(width, height) * 0.012)
+  const pad = viewBoxPadding.value
   return `${-pad} ${-pad} ${width + pad * 2} ${height + pad * 2}`
 })
+const pixelsPerUnit = computed(() => {
+  const { width, height } = bounds.value
+  const pad = viewBoxPadding.value * 2
+  return zoom.value * Math.min(viewportSize.value[0] / (width + pad), viewportSize.value[1] / (height + pad))
+})
+const axisRadius = computed(() => Math.min(viewBoxPadding.value * 0.88, 10 / pixelsPerUnit.value))
 
 const svgLabel = computed(() => {
   const parts = ['План этажа']
@@ -284,7 +466,10 @@ const svgLabel = computed(() => {
 /* ---------------------------------------------------------------- */
 /* выбор / наведение                                                 */
 /* ---------------------------------------------------------------- */
-const selectedKeyNorm = computed(() => String(props.selectedKey || '').trim())
+const selectedKeySet = computed(() => new Set(
+  [props.selectedKey, ...props.selectedKeys].map((key) => String(key || '').trim()).filter(Boolean),
+))
+const selectedKeyNorm = computed(() => decorated.value.find((item) => selectedKeySet.value.has(item.matchKey))?.matchKey || '')
 
 function findItem(key) {
   if (!key) return null
@@ -293,6 +478,34 @@ function findItem(key) {
 
 const selectedItem = computed(() => findItem(selectedKeyNorm.value))
 const hoveredItem = computed(() => findItem(hoveredKey.value))
+
+const labelCandidates = computed(() => [...rooms.value, ...doors.value, ...walls.value].flatMap((item) => {
+  if (!item.raw.labelPoint || !shownLabels.value.includes(item.raw.category)) return []
+  const lines = planLabelLines(item.raw)
+  if (!lines.length) return []
+  const [x, y] = item.raw.labelPoint
+  return [{ key: item.key, x, y, lines }]
+}))
+const labelSize = computed(() => pixelsPerUnit.value > 0 ? 10 / pixelsPerUnit.value : 0)
+const planLabels = computed(() => {
+  const size = labelSize.value
+  if (!size) return []
+  const focused = new Set([hoveredItem.value?.key, selectedItem.value?.key])
+  const candidates = labelCandidates.value
+  const ordered = [...candidates.filter(({ key }) => focused.has(key)), ...candidates.filter(({ key }) => !focused.has(key))]
+  const occupied = []
+  const visible = []
+  for (const label of ordered) {
+    const halfWidth = Math.max(...label.lines.map((line) => String(line).length)) * size * 0.34 + size * 0.22
+    const halfHeight = label.lines.length * size * 0.62 + size * 0.22
+    const box = [label.x - halfWidth, label.y - halfHeight, label.x + halfWidth, label.y + halfHeight]
+    if (!focused.has(label.key) && occupied.some(([l, t, r, b]) =>
+      box[0] < r && box[1] < b && box[2] > l && box[3] > t)) continue
+    occupied.push(box)
+    visible.push(label)
+  }
+  return visible.reverse()
+})
 
 const infoEntry = computed(() => hoveredItem.value || selectedItem.value)
 const infoText = computed(() => (infoEntry.value ? planItemInfo(infoEntry.value.raw) : ''))
@@ -305,11 +518,11 @@ const infoColor = computed(() => {
 })
 
 function isSelected(item) {
-  return Boolean(selectedKeyNorm.value) && item.matchKey === selectedKeyNorm.value
+  return selectedKeySet.value.has(item.matchKey)
 }
 
 function onItemEnter(item) {
-  if (item.interactive) hoveredKey.value = item.matchKey
+  hoveredKey.value = item.matchKey
 }
 
 function onItemLeave(item) {
@@ -503,8 +716,7 @@ onBeforeUnmount(stopPan)
 /* легенда и предупреждения                                          */
 /* ---------------------------------------------------------------- */
 const planWarnings = computed(() => {
-  const list = plan.value?.warnings
-  return (Array.isArray(list) ? list : []).map((text) => String(text ?? '').trim()).filter(Boolean)
+  return [...new Set([modelError.value, ...(plan.value?.warnings || [])].map((text) => String(text ?? '').trim()).filter(Boolean))]
 })
 
 function legendLabel(entry) {
@@ -518,7 +730,7 @@ function normalizeLegend(list) {
     const color = String(entry?.color ?? '').trim()
     const label = legendLabel(entry)
     if (!color || !label) continue
-    const key = `${color.toLowerCase()}|${label}`
+    const key = `${color.toLowerCase()}|${label.toLowerCase()}`
     if (seen.has(key)) continue
     seen.add(key)
     result.push({ color, label })
@@ -528,7 +740,14 @@ function normalizeLegend(list) {
 
 const roomLegend = computed(() => {
   const fromPlan = normalizeLegend(plan.value?.legend)
-  return fromPlan.length ? fromPlan : normalizeLegend(props.legend)
+  if (fromPlan.length) return fromPlan
+  const painted = normalizeLegend(rooms.value.map((item) => ({
+    purpose: item.raw.department || '—',
+    color: item.raw.fill || ROOM_DEFAULT_FILL,
+  })))
+  return painted.length
+    ? painted.sort((a, b) => a.label.localeCompare(b.label, 'ru'))
+    : normalizeLegend(props.legend)
 })
 
 const doorLegend = computed(() => {
@@ -560,19 +779,21 @@ const emptyText = computed(() => {
     if (!buildingOptions.value.length || !floorOptions.value.length) {
       return 'Нет данных о корпусах и этажах для построения плана — подробности в предупреждениях выше.'
     }
-    return 'Выберите корпус и этаж — план построится по выгрузке Revit.'
+    return 'Выберите корпус и этаж.'
   }
   if (planWarnings.value.length) return planWarnings.value.join(' ')
   return `Для корпуса «${props.building}» и этажа ${normalizeFloor(props.floor)} в выгрузке нет элементов плана.`
 })
 
 function retry() {
-  loadPlan()
+  if (modelError.value) modelRetry.value++
+  else loadPlan()
 }
 </script>
 
 <template>
-  <section class="pbi-card floor-plan">
+  <Teleport to="body" :disabled="!overlayFullscreen">
+  <section ref="planPanel" class="pbi-card floor-plan" :class="{ 'floor-plan--overlay': overlayFullscreen }">
     <header class="pbi-card__header floor-plan__header">
       <Icon name="layers" :size="14" class="floor-plan__icon" />
       <span class="pbi-card__title">{{ title }}</span>
@@ -605,6 +826,22 @@ function retry() {
           </option>
         </select>
       </label>
+      <button ref="fullscreenButton" type="button" class="pbi-btn pbi-btn--sm floor-plan__fullscreen"
+        :aria-label="fullscreenLabel" :title="fullscreenLabel" @click="toggleFullscreen">
+        <Icon :name="isFullscreen ? 'fullscreenExit' : 'fullscreen'" :size="16" />
+      </button>
+      <button type="button" class="pbi-btn pbi-btn--sm floor-plan__fullscreen"
+        :class="{ 'is-active': rulerActive }" :aria-pressed="rulerActive"
+        :disabled="!hasItems" title="Измерить расстояние на плане" aria-label="Линейка" @click="toggleRuler">
+        <Icon name="ruler" :size="16" />
+      </button>
+      <div class="floor-plan__label-controls" role="group" aria-label="Марки на плане">
+        <span class="floor-plan__selector-label">Марки</span>
+        <label v-for="{ category, label } in LABEL_CATEGORIES" :key="category" class="pbi-check">
+          <input v-model="shownLabels" type="checkbox" :value="category">
+          {{ label }}
+        </label>
+      </div>
     </header>
 
     <div v-if="planWarnings.length" class="floor-plan__warnings" role="status">
@@ -636,7 +873,6 @@ function retry() {
           ref="viewportEl"
           class="floor-plan__viewport"
           :class="{ 'is-zoomed': zoom > 1, 'is-panning': panning }"
-          title="Колесо мыши — масштаб, левая кнопка — перемещение"
           @wheel="onWheel"
           @pointerdown="onViewportPointerDown"
           @click.capture="onViewportClickCapture"
@@ -644,21 +880,25 @@ function retry() {
           <div class="floor-plan__canvas" :style="canvasStyle">
             <svg
               class="floor-plan__svg"
+              :class="{ 'is-measuring': rulerActive }"
+              :data-geometry-source="plan?.geometrySource || planSource"
               :viewBox="viewBox"
               preserveAspectRatio="xMidYMid meet"
               role="img"
               :aria-label="svgLabel"
+              @click.capture="measurePlanClick"
               @click="onSvgClick"
             >
           <!-- помещения: цвет назначения, полупрозрачно -->
           <path
             v-for="item in rooms"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path]"
+            v-memo="[item.key, selectedKeySet, item.raw.fill, item.raw.stroke, item.raw.path, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--room floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
             :fill="item.raw.fill || ROOM_DEFAULT_FILL"
+            :fill-rule="modelContours ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 0.72 : 0.48"
             :stroke="item.raw.stroke || '#8a8f98'"
             stroke-width="0.7"
@@ -687,12 +927,16 @@ function retry() {
           <path
             v-for="item in walls"
             :key="item.key"
-            v-memo="[item.key, item.raw.path]"
+            v-memo="[item.key, item.raw.path, item.raw.open, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--wall"
-            fill="#c9c7c4"
+            :fill="item.raw.open ? 'none' : '#c9c7c4'"
+            :fill-rule="modelContours ? 'evenodd' : undefined"
             fill-opacity="0.62"
-            stroke="none"
+            :stroke="item.raw.open ? item.raw.stroke : 'none'"
+            stroke-width="1"
+            @mouseenter="onItemEnter(item)"
+            @mouseleave="onItemLeave(item)"
           />
           <path
             v-for="item in windows"
@@ -700,9 +944,9 @@ function retry() {
             v-memo="[item.key, item.raw.path]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--window"
-            fill="#9fcdea"
+            :fill="item.raw.open ? 'none' : '#9fcdea'"
             fill-opacity="0.8"
-            stroke="none"
+            :stroke="item.raw.open ? item.raw.stroke : 'none'"
           />
           <path
             v-for="item in columns"
@@ -710,20 +954,21 @@ function retry() {
             v-memo="[item.key, item.raw.path]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--column"
-            fill="#9c9a97"
+            :fill="item.raw.open ? 'none' : '#9c9a97'"
             fill-opacity="0.78"
-            stroke="none"
+            :stroke="item.raw.open ? item.raw.stroke : 'none'"
           />
 
           <!-- двери: цвет типа двери -->
           <path
             v-for="item in doors"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path]"
+            v-memo="[item.key, selectedKeySet, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--door floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
-            :fill="item.raw.fill || DOOR_DEFAULT_FILL"
+            :fill="item.raw.open ? 'none' : (item.raw.fill || DOOR_DEFAULT_FILL)"
+            :fill-rule="modelContours ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 1 : 0.92"
             :stroke="item.raw.stroke || '#5a5a5a'"
             stroke-width="0.5"
@@ -734,6 +979,16 @@ function retry() {
             @mouseleave="onItemLeave(item)"
             @click.stop="onItemClick(item)"
           />
+
+          <g class="floor-plan__axes" aria-hidden="true">
+            <path v-for="(axis, index) in axes" :key="index" :d="axis.path" class="floor-plan__axis" />
+            <g v-for="(axis, index) in axes" :key="'ends-' + index">
+              <g v-for="([x, y], end) in axis.ends" :key="end">
+                <circle :cx="x" :cy="y" :r="axisRadius" />
+                <text :x="x" :y="y" :font-size="axisRadius * Math.min(1.05, 2.8 / Math.max(1, axis.name?.length))">{{ axis.name }}</text>
+              </g>
+            </g>
+          </g>
 
           <!-- контур выбранного/наведённого элемента поверх всех слоёв -->
           <path
@@ -746,6 +1001,20 @@ function retry() {
             :d="selectedItem.raw.path"
             class="floor-plan__outline floor-plan__outline--selected"
           />
+          <g class="floor-plan__labels" :font-size="labelSize" :stroke-width="labelSize * 0.28" aria-hidden="true">
+            <text v-for="label in planLabels" :key="label.key" :x="label.x" :y="label.y">
+              <tspan v-for="(line, index) in label.lines" :key="index" :x="label.x"
+                :y="label.y + (index - (label.lines.length - 1) / 2) * labelSize * 1.24">{{ line }}</tspan>
+            </text>
+          </g>
+          <g v-if="rulerPoints.length" class="floor-plan__measurement" aria-hidden="true">
+            <line v-if="rulerDistance" :x1="rulerPoints[0].x" :y1="rulerPoints[0].y"
+              :x2="rulerPoints[1].x" :y2="rulerPoints[1].y" />
+            <circle v-for="({ x, y }, index) in rulerPoints" :key="index" :cx="x" :cy="y"
+              :r="labelSize * 0.35" />
+            <text v-if="rulerMidpoint" :x="rulerMidpoint.x" :y="rulerMidpoint.y - labelSize * 0.75"
+              :font-size="labelSize * 1.4" :stroke-width="labelSize * 0.45">{{ rulerDistance }}</text>
+          </g>
             </svg>
           </div>
         </div>
@@ -754,7 +1023,6 @@ function retry() {
           class="floor-plan__zoom"
           role="group"
           aria-label="Масштаб плана"
-          title="Масштаб плана: колесо мыши или кнопки; процент — сбросить. Левая кнопка на плане — перемещение"
         >
           <button
             type="button"
@@ -787,7 +1055,11 @@ function retry() {
           </button>
         </div>
 
-        <div v-if="infoText" class="floor-plan__info" :class="{ 'is-selected': Boolean(selectedItem) && !hoveredItem }">
+        <div v-if="rulerActive" class="floor-plan__info" role="status">
+          <Icon name="ruler" :size="14" />
+          <span>{{ rulerHint }}</span>
+        </div>
+        <div v-else-if="infoText" class="floor-plan__info" :class="{ 'is-selected': Boolean(selectedItem) && !hoveredItem }">
           <span class="floor-plan__swatch" :style="{ background: infoColor }" />
           <span class="ellipsis">{{ infoText }}</span>
         </div>
@@ -811,6 +1083,7 @@ function retry() {
       </div>
     </footer>
   </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -820,6 +1093,58 @@ function retry() {
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+.floor-plan:fullscreen,
+.floor-plan--overlay {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+.floor-plan--overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+
+.floor-plan__fullscreen {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.floor-plan__fullscreen.is-active {
+  color: var(--pbi-accent-dark);
+  border-color: var(--pbi-accent);
+}
+
+.floor-plan__svg.is-measuring,
+.floor-plan__svg.is-measuring .floor-plan__item {
+  cursor: crosshair;
+}
+
+.floor-plan__measurement {
+  pointer-events: none;
+}
+
+.floor-plan__measurement line,
+.floor-plan__measurement circle {
+  vector-effect: non-scaling-stroke;
+  stroke: #006fbc;
+  stroke-width: 2;
+  fill: #fff;
+}
+
+.floor-plan__measurement text {
+  fill: #172433;
+  stroke: #fff;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  text-anchor: middle;
+  font-weight: 700;
 }
 
 .floor-plan__header {
@@ -838,6 +1163,14 @@ function retry() {
   align-items: center;
   gap: 4px;
   min-width: 0;
+}
+
+.floor-plan__label-controls {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
 }
 
 .floor-plan__selector-label {
@@ -919,6 +1252,42 @@ function retry() {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.floor-plan__axes,
+.floor-plan__labels {
+  pointer-events: none;
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-weight: 600;
+}
+
+.floor-plan__axis,
+.floor-plan__axes circle {
+  vector-effect: non-scaling-stroke;
+  stroke: #536e82;
+}
+
+.floor-plan__axis {
+  fill: none;
+  stroke-width: 1;
+  stroke-dasharray: 9 3 2 3;
+  opacity: 0.74;
+}
+
+.floor-plan__axes circle {
+  fill: #fff;
+}
+
+.floor-plan__axes text {
+  fill: #30485c;
+}
+
+.floor-plan__labels {
+  fill: #182734;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-linejoin: round;
 }
 
 /* Кнопки масштаба поверх плана: − / текущий масштаб (сброс) / +. */

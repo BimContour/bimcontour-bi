@@ -91,6 +91,10 @@ export function useDetailPage(page, { onLoaded } = {}) {
   const reportId = computed(() => appState.reportId || null)
   const setIds = computed(() => selectedSetIds().map((id) => String(id)))
   const setIdsKey = computed(() => setIds.value.join(','))
+  const planSource = computed(() => (
+    ['doors', 'premises', 'comparison'].includes(page) && appState.status?.activeSource === 'bimcontour'
+      ? 'bimcontour' : 'tangl'
+  ))
 
   let requestSeq = 0
   let inFlightKey = ''
@@ -125,7 +129,8 @@ export function useDetailPage(page, { onLoaded } = {}) {
   async function load({ force = false } = {}) {
     const rid = reportId.value
     const ids = setIdsKey.value
-    const key = `${rid}|${page}|${ids}`
+    const source = planSource.value
+    const key = `${rid}|${page}|${ids}|${source}`
     const dataVersion = appState.reportDataVersion || ''
     if (!rid) {
       requestSeq += 1
@@ -154,13 +159,13 @@ export function useDetailPage(page, { onLoaded } = {}) {
     const seq = ++requestSeq
     inFlightKey = key
     inFlightVersion = dataVersion
-    const cacheKey = pageCacheKey({ reportId: rid, page, setIds: ids })
+    const cacheKey = pageCacheKey({ reportId: rid, page, setIds: ids, source })
 
     /* Клиентский кэш (IndexedDB): при том же dataVersion (и только в live) лист отдаём без запроса. */
     if (!force && dataVersion && apiState.mode === 'live') {
       const cached = await getCachedReport(cacheKey, dataVersion)
       if (seq !== requestSeq || reportId.value !== rid) return
-      if ((appState.reportDataVersion || '') !== dataVersion || setIdsKey.value !== ids) return
+      if ((appState.reportDataVersion || '') !== dataVersion || setIdsKey.value !== ids || planSource.value !== source) return
       if (cached) {
         data.value = cached
         loadedKey.value = key
@@ -183,7 +188,7 @@ export function useDetailPage(page, { onLoaded } = {}) {
       if (seq !== requestSeq || reportId.value !== rid) return
       /* dataVersion/наборы сменились, пока шёл запрос: ответ устарел — не показываем и
          не кэшируем его под новой версией (свежую загрузку запустит watch reloadKey). */
-      if ((appState.reportDataVersion || '') !== dataVersion || setIdsKey.value !== ids) return
+      if ((appState.reportDataVersion || '') !== dataVersion || setIdsKey.value !== ids || planSource.value !== source) return
       data.value = result && typeof result === 'object' ? result : null
       loadedKey.value = key
       onLoaded?.(data.value)
@@ -209,6 +214,11 @@ export function useDetailPage(page, { onLoaded } = {}) {
   watch(setIdsKey, () => {
     if (appState.selection.row?.detailFocus) clearSelection()
   })
+  watch(planSource, () => {
+    requestSeq += 1
+    data.value = null
+    if (appState.selection.row?.detailFocus) clearSelection()
+  })
 
   /* Перезагрузка: смена наборов, пересчёт/обновление отчёта (recalculatedAt),
      «Обновить данные» (revision), смена отчёта и версии данных (dataVersion).
@@ -218,6 +228,7 @@ export function useDetailPage(page, { onLoaded } = {}) {
     [
       reportId.value ?? '',
       setIdsKey.value,
+      planSource.value,
       appState.report?.recalculatedAt || '',
       appState.revision ?? 0,
       appState.reportDataVersion || '',

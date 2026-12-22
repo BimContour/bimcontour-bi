@@ -46,7 +46,7 @@ FORCE ?=
 LINES ?= 40
 CONFIRM ?=
 
-.PHONY: help setup install build dev dev-web start stop restart status token sync test check logs open clean clean-data clean-all
+.PHONY: help setup install build dev dev-web start stop restart restart-stack status token sync test check logs open clean clean-data clean-all
 
 help: ## Список команд
 	@echo "BimContour BI — команды (make <target>):"
@@ -75,6 +75,9 @@ stop: ## Остановить фоновый сервер
 
 restart: ## Перезапустить фоновый сервер
 	@$(NODE) tools/cli/server.mjs restart
+
+restart-stack: ## Перезапустить BimContour Storage и BI, проверить оба сервиса
+	@$(NODE) tools/cli/server.mjs restart-stack
 
 status: ## Статус сервера, токена, источников и синхронизированных наборов
 	@$(NODE) tools/cli/server.mjs health

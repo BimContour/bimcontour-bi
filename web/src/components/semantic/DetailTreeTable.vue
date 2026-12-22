@@ -223,6 +223,16 @@ watch(
   () => props.selectedRowId,
   async (rowId) => {
     if (rowId === null || rowId === undefined || rowId === '') return
+    function findParents(nodes, parents = []) {
+      for (const node of nodes) {
+        if (node.id === rowId) return parents
+        const result = node.children?.length ? findParents(node.children, [...parents, node.id]) : null
+        if (result) return result
+      }
+      return null
+    }
+    const parents = findParents(props.rows)
+    if (parents) expanded.value = new Set([...expanded.value, ...parents])
     await nextTick()
     const element = scrollEl.value?.querySelector(`tr[data-row-id="${cssEscape(String(rowId))}"]`)
     // center: выбранная строка не прячется под липкими шапкой/итогами таблицы

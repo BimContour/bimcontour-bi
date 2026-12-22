@@ -1107,9 +1107,13 @@ const mockReports = [
   },
 ]
 
-function mockReportSets(report) {
-  if (!report.positionsCount || !report.settings.models.length) return []
-  return clone(sets)
+let activeSource = 'tangl'
+
+function mockReportSets(report, source = activeSource) {
+  const selection = report.settings.models.filter((model) => !source || (model.source || 'tangl') === source)
+  const result = selection.map((model) => sets.filter((set) => set.source === (model.source || 'tangl') && set.modelId === model.modelId)
+    .sort((a, b) => b.versionIndex - a.versionIndex || b.setId - a.setId)[0]).filter(Boolean)
+  return clone(result.sort((a, b) => String(b.versionDate).localeCompare(String(a.versionDate)) || b.setId - a.setId))
 }
 
 /* --- версии отчётов (демо-режим) ---------------------------------------- */
@@ -1147,7 +1151,7 @@ function mockCaptureVersion(report, reason, label = null, { force = false } = {}
   if (!force && latest && latest.signature === signature) {
     return { created: false, version: { ...latest, current: true, sameAsCurrent: true } }
   }
-  const versionSets = mockReportSets(report)
+  const versionSets = mockReportSets(report, null)
   const version = {
     versionIndex: (latest?.versionIndex || 0) + 1,
     createdAt: new Date().toISOString(),
@@ -1213,7 +1217,7 @@ function mockReportSummary(report) {
     updatedAt: report.updatedAt,
     recalculatedAt: report.recalculatedAt,
     needsRecalc: Boolean(report.needsRecalc),
-    settings: clone(report.settings),
+    settings: { ...clone(report.settings), models: reportSets.map(({ modelId, modelName }) => ({ modelId, modelName })) },
     positionsUpdatedAt: report.updatedAt,
     positionsSource: 'seed',
     positionsSeedVersion: 1,
@@ -1243,6 +1247,7 @@ function mockReportDetail(reportId) {
     throw new ApiError({ code: 'report_not_found', message: `Не найдено: отчёт ${reportId}`, status: 404 })
   }
   return {
+    source: activeSource,
     report: mockReportSummary(report),
     sets: mockReportSets(report).map((set) => ({
       set_id: set.setId,
@@ -1391,7 +1396,6 @@ function sanitizeJob(job) {
 /* статус                                                              */
 /* ------------------------------------------------------------------ */
 let tokenExpiresAt = Date.now() + 5 * 24 * 3600 * 1000
-let activeSource = 'tangl'
 
 function buildStatus() {
   const expiresInSec = Math.max(0, Math.floor((tokenExpiresAt - Date.now()) / 1000))
@@ -1511,7 +1515,8 @@ export const mockApi = {
       const needle = search.trim().toLowerCase()
       const filtered = needle
         ? allModels().filter((m) => m.name.toLowerCase().includes(needle))
-        : allModels()
+        : allModels().slice()
+      filtered.sort((a, b) => b.latest.date.localeCompare(a.latest.date) || a.name.localeCompare(b.name, 'ru'))
       const total = filtered.length
       const start = (Math.max(1, page) - 1) * pageSize
       return {
@@ -1720,7 +1725,6 @@ export const mockApi = {
       const report = mockReports.find((item) => String(item.id) === String(reportId)) || mockReports[0]
       return {
         reportId: report?.id ?? null,
-        revit: { source: 'none', dir: '', uploaded: [], defaultDir: '', demo: true },
         productExplication: {
           source: 'none',
           path: '',
@@ -1730,24 +1734,6 @@ export const mockApi = {
           demo: true,
         },
       }
-    }, 40),
-
-  reportUploadRevitCsv: () =>
-    respond(() => {
-      throw new ApiError({
-        code: 'demo',
-        message: 'Демо-режим: загрузка CSV доступна только с backend',
-        status: 400,
-      })
-    }, 40),
-
-  reportDeleteRevitCsv: () =>
-    respond(() => {
-      throw new ApiError({
-        code: 'demo',
-        message: 'Демо-режим: удаление CSV доступно только с backend',
-        status: 400,
-      })
     }, 40),
 
   reportUploadProductExplication: () =>
@@ -1825,20 +1811,23 @@ export const mockApi = {
       return { ok: true, sheet, moved: 0, ...mockReportDetail(report.id), version: captured.version }
     }, 100),
 
-  reportModels: (reportId, models = []) =>
+  reportModels: (reportId, models = [], source = activeSource) =>
     respond(() => {
       const report = mockReports.find((item) => String(item.id) === String(reportId))
       if (!report) throw new ApiError({ code: 'report_not_found', message: 'Отчёт не найден', status: 404 })
       const desired = (Array.isArray(models) ? models : [])
         .map((item) => String(item?.modelId ?? item ?? ''))
         .filter(Boolean)
-      if (desired.length && !desired.every((modelId) => sets.some((set) => set.modelId === modelId))) {
+      if (desired.length && !desired.every((modelId) => sets.some((set) => set.source === source && set.modelId === modelId))) {
         throw new ApiError({ code: 'model_not_synced', message: 'Нет синхронизированных данных для выбранной модели', status: 409 })
       }
-      report.settings.models = desired.map((modelId) => {
-        const set = sets.find((item) => item.modelId === modelId)
-        return { modelId, modelName: set?.modelName || '' }
-      })
+      report.settings.models = [
+        ...report.settings.models.filter((model) => (model.source || 'tangl') !== source),
+        ...desired.map((modelId) => {
+          const set = sets.find((item) => item.source === source && item.modelId === modelId)
+          return { modelId, modelName: set?.modelName || '', source }
+        }),
+      ]
       report.positionsCount = report.positionsCount || 0
       report.needsRecalc = false
       report.recalculatedAt = new Date().toISOString()
@@ -2085,6 +2074,8 @@ export const mockApi = {
       return { items: [], total: 0, select: select || {} }
     }, 80),
 
+  tanglPlanElements: () => Promise.resolve({ models: [] }),
+
   reportPlan: ({ page, building = '', floor = '' } = {}) =>
     respond(() => {
       if (page !== 'premises' && page !== 'doors' && page !== 'comparison') {
@@ -2122,6 +2113,7 @@ export const mockApi = {
     }), 20),
 
   bimcontourGeometry: () => respond(() => ({ versionId: '', total: 0, offset: 0, limit: 0, items: [] }), 20),
+  bimcontourLevels: () => respond(() => ({ items: [] }), 20),
   bimcontourElement: () => respond(() => { throw new ApiError({ code: 'element_not_found', message: 'Демо-режим: свойства BimContour недоступны', status: 404 }) }, 20),
 
   viewerSession: (versionId) =>

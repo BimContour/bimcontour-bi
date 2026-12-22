@@ -2,13 +2,16 @@
 import { computed, ref, watch } from 'vue'
 
 import { api } from '@/api'
-import { fieldGroupKey, fieldLabel } from '@/pages/positions/fieldUtils'
 import Icon from '@/components/common/Icon.vue'
+import ViewerPropertyNode from '@/components/tangl-viewer/ViewerPropertyNode.vue'
+import { collectGroupPaths, filterPropertyTree } from '@/components/tangl-viewer/viewer-properties.js'
+import { buildBimContourPropertyTree } from './bimcontour-properties.js'
 
 /*
  * Свойства выделенного элемента BimContour. Данные читаются по требованию из
  * BimContour Storage через BI (/api/viewer/bimcontour/element) по ElNum или GUID.
- * Используется и в отчёте (BimContourViewerPanel), и в предпросмотре модели.
+ * Плоские ключи Pars.* / Pars.Тип.Pars.* / Pars.Профиль.Pars.* собираются в
+ * раскрывающееся дерево: параметры-объекты показывают свои дочерние параметры.
  */
 const props = defineProps({
   /** Выделение: [{ modelVersionId?, elNum?, guid? }] или список ElNum. */
@@ -17,21 +20,13 @@ const props = defineProps({
   fallbackVersionId: { type: String, default: '' },
 })
 
-const GROUP_TITLES = {
-  'Pars.Тип': 'Параметры типа',
-  Pars: 'Параметры экземпляра',
-  Materials: 'Материалы',
-  Boundings: 'Границы',
-  Прочее: 'Прочее',
-}
-const GROUP_ORDER = ['Pars.Тип', 'Pars', 'Materials', 'Boundings', 'Прочее']
-const BOUNDING_LABELS = { Top: 'Верх (Top)', Bottom: 'Низ (Bottom)', Left: 'Лево (Left)', Right: 'Право (Right)' }
-
 const element = ref(null)
 const loading = ref(false)
 const error = ref('')
 const search = ref('')
 const focusedIndex = ref(0)
+const expanded = ref(new Set())
+const collapsed = ref(new Set())
 let requestSeq = 0
 
 const items = computed(() => (Array.isArray(props.selection) ? props.selection : [])
@@ -53,6 +48,54 @@ const items = computed(() => (Array.isArray(props.selection) ? props.selection :
 
 const focusedItem = computed(() => items.value[Math.min(focusedIndex.value, items.value.length - 1)] || null)
 const loadKey = computed(() => JSON.stringify([items.value, props.fallbackVersionId]))
+const tree = computed(() => buildBimContourPropertyTree(element.value?.properties || {}))
+const filtered = computed(() => filterPropertyTree(tree.value, search.value))
+const searching = computed(() => filtered.value.active)
+const totalCount = computed(() => tree.value.leaves)
+const matchedCount = computed(() => (searching.value ? filtered.value.matches : totalCount.value))
+const hasGroups = computed(() => tree.value.groups.length > 0)
+
+/** Раскрыто то, что пользователь открыл вручную, плюс ветки, найденные поиском. */
+const openPaths = computed(() => {
+  const paths = new Set(expanded.value)
+  for (const path of filtered.value.openPaths) paths.add(path)
+  for (const path of collapsed.value) paths.delete(path)
+  return paths
+})
+
+watch(tree, (value) => {
+  // Корневые разделы видны сразу; вложенные параметры-объекты раскрывает пользователь.
+  // Поиск раскрывает нужные ветки автоматически.
+  expanded.value = new Set(value.roots.filter((node) => node.isGroup).map((node) => node.path))
+  collapsed.value = new Set()
+})
+watch(search, () => { collapsed.value = new Set() })
+
+function toggleNode(node) {
+  if (!node?.isGroup) return
+  const isOpen = openPaths.value.has(node.path)
+  const nextExpanded = new Set(expanded.value)
+  const nextCollapsed = new Set(collapsed.value)
+  if (isOpen) {
+    nextExpanded.delete(node.path)
+    nextCollapsed.add(node.path)
+  } else {
+    nextExpanded.add(node.path)
+    nextCollapsed.delete(node.path)
+  }
+  expanded.value = nextExpanded
+  collapsed.value = nextCollapsed
+}
+
+function expandAll() {
+  expanded.value = new Set(tree.value.groups)
+  collapsed.value = new Set()
+}
+
+function collapseAll() {
+  expanded.value = new Set()
+  collapsed.value = new Set(collectGroupPaths(filtered.value.roots))
+}
 
 async function loadElement() {
   const seq = ++requestSeq
@@ -89,40 +132,6 @@ watch(loadKey, () => {
 function focusItem(index) {
   focusedIndex.value = index
   loadElement()
-}
-
-const groups = computed(() => {
-  const raw = element.value?.properties || {}
-  const needle = search.value.trim().toLowerCase()
-  const buckets = new Map()
-  for (const [key, rawValue] of Object.entries(raw)) {
-    if (rawValue === null || rawValue === undefined || rawValue === '') continue
-    const value = String(rawValue)
-    const label = propertyLabel(key)
-    if (needle && !`${key} ${label} ${value}`.toLowerCase().includes(needle)) continue
-    const groupKey = fieldGroupKey(key)
-    if (!buckets.has(groupKey)) buckets.set(groupKey, [])
-    buckets.get(groupKey).push({ key, label, value })
-  }
-  return GROUP_ORDER
-    .filter((groupKey) => buckets.has(groupKey))
-    .map((groupKey) => ({
-      key: groupKey,
-      title: GROUP_TITLES[groupKey] || groupKey,
-      items: buckets.get(groupKey).sort((a, b) => a.label.localeCompare(b.label, 'ru')),
-    }))
-})
-const matchedCount = computed(() => groups.value.reduce((sum, group) => sum + group.items.length, 0))
-const totalCount = computed(() => Number(element.value?.propertiesCount) || Object.keys(element.value?.properties || {}).length)
-
-function propertyLabel(key) {
-  const text = String(key || '')
-  if (/^Materials\.\d+\.Volume$/.test(text)) return `Материал ${text.split('.')[1]} · объём`
-  if (text.startsWith('Boundings.')) {
-    const side = text.slice('Boundings.'.length)
-    return BOUNDING_LABELS[side] || side
-  }
-  return fieldLabel(text) || text
 }
 </script>
 
@@ -183,23 +192,26 @@ function propertyLabel(key) {
 
         <div class="bc-props__search">
           <Icon name="search" :size="12" />
-          <input v-model="search" type="search" placeholder="Поиск по названию или значению" aria-label="Поиск по свойствам" />
+          <input v-model="search" type="search" placeholder="Найти параметр или значение" aria-label="Поиск по свойствам" />
           <span v-if="search" class="muted tiny">{{ matchedCount }} из {{ totalCount }}</span>
         </div>
 
         <div class="bc-props__scroll">
-          <section v-for="group in groups" :key="group.key" class="bc-props__group">
-            <h4 class="bc-props__group-title">
-              {{ group.title }} <span class="muted">{{ group.items.length }}</span>
-            </h4>
-            <dl class="bc-props__list">
-              <template v-for="item in group.items" :key="item.key">
-                <dt :title="item.key">{{ item.label }}</dt>
-                <dd :title="item.value">{{ item.value }}</dd>
-              </template>
-            </dl>
-          </section>
-          <div v-if="!groups.length" class="bc-props__hint bc-props__hint--compact">
+          <div v-if="filtered.roots.length" class="bc-props__actions">
+            <button type="button" class="bc-props__action" :disabled="!hasGroups" @click="expandAll">Развернуть всё</button>
+            <button type="button" class="bc-props__action" :disabled="!hasGroups" @click="collapseAll">Свернуть всё</button>
+          </div>
+          <div v-if="filtered.roots.length" class="bc-props__tree" role="tree" aria-label="Параметры элемента">
+            <ViewerPropertyNode
+              v-for="node in filtered.roots"
+              :key="node.path"
+              :node="node"
+              :depth="0"
+              :open-paths="openPaths"
+              @toggle="toggleNode"
+            />
+          </div>
+          <div v-else class="bc-props__hint bc-props__hint--compact">
             <template v-if="totalCount">{{ search ? 'По запросу ничего не найдено' : 'У элемента нет выгруженных свойств' }}</template>
             <template v-else>У элемента нет выгруженных свойств</template>
           </div>
@@ -329,6 +341,24 @@ function propertyLabel(key) {
 }
 
 .bc-props__scroll { flex: 1; min-height: 0; overflow: auto; padding: 2px 0 12px; }
+.bc-props__actions {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px 4px;
+}
+.bc-props__action {
+  border: 1px solid var(--pbi-border-strong);
+  border-radius: var(--pbi-radius-sm);
+  background: var(--pbi-bg);
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--pbi-fg-2);
+  cursor: pointer;
+}
+.bc-props__action:hover:not(:disabled) { border-color: var(--pbi-accent); color: var(--pbi-accent-dark); }
+.bc-props__action:disabled { opacity: .5; cursor: default; }
+.bc-props__tree { padding: 2px 4px 4px 3px; }
 .bc-props__group { margin-top: 8px; }
 .bc-props__group-title {
   display: flex;

@@ -5,6 +5,7 @@ import { APP, PORT, TANGL, WEB_DIST, RAW_DIR } from './config.mjs';
 import * as db from './db.mjs';
 import * as dwh from './sources/dwh.mjs';
 import * as bimcontour from './sources/bimcontour.mjs';
+import { getBimContourViewerLevels } from './semantic/bimcontour-plan.mjs';
 import { getTokenInfo } from './token.mjs';
 import { fetchMetaModelsList } from './tangl.mjs';
 import { getColumnNames, buildColumnsPayload, clearColumnCache } from './catalog.mjs';
@@ -28,8 +29,9 @@ import {
   getSelectionIndex, parseIdList, parseSetIds,
 } from './report.mjs';
 import { withReportCache } from './report-cache.mjs';
+import { buildReportDataWorkbook } from './report-export.mjs';
 import {
-  getSemanticPage, getSemanticPageElements, getSemanticPagePlan,
+  getSemanticPage, getSemanticPageElements, getSemanticPagePlan, getTanglPlanElements,
 } from './semantic-pages.mjs';
 import {
   captureReportVersion, getReportVersionDetail, listReportVersions, restoreReportVersion,
@@ -39,8 +41,7 @@ import { ApiError, badRequest, notFound, conflict } from './errors.mjs';
 import { createLogger } from './log.mjs';
 import { listExternalCalculations, resolveExternalCalculation } from './external-dovnos.mjs';
 import {
-  clearReportRevitCsv, deleteReportProductExplication, deleteReportRevitCsv,
-  getReportDataSources, saveReportProductExplication, saveReportRevitCsv,
+  deleteReportProductExplication, getReportDataSources, saveReportProductExplication,
 } from './report-sources.mjs';
 
 const log = createLogger('api');
@@ -375,8 +376,8 @@ export async function registerRoutes(app) {
       throw badRequest('bad_sort', 'Неизвестная сортировка «' + sortRaw + '»; допустимо: ' + MODEL_SORT_KEYS.join('|'));
     }
     if (dirRaw && !['asc', 'desc'].includes(dirRaw)) throw badRequest('bad_dir', 'dir должен быть asc или desc');
-    const sortKey = sortRaw || null;
-    const dir = sortKey ? (dirRaw || 'asc') : null;
+    const sortKey = sortRaw || 'date';
+    const dir = dirRaw || (sortRaw ? 'asc' : 'desc');
     const hasCache = db.dbStats().models > 0;
     const activeSource = db.metaGet('active_source', 'tangl');
 
@@ -480,19 +481,6 @@ export async function registerRoutes(app) {
     const filtered = search ? rows.filter((r) => String(r.name || '').toLowerCase().includes(search)) : rows;
     const total = filtered.length;
     const updatedAt = db.metaGet('models_updated_at', null);
-
-    if (!sortKey) {
-      const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
-      return {
-        updatedAt,
-        sort: null,
-        dir: null,
-        total,
-        page,
-        pageSize,
-        items: slice.map((r) => mapModelRow(r, setMap, allVersions)),
-      };
-    }
 
     const mapped = filtered.map((r) => mapModelRow(r, setMap, allVersions));
     sortModels(mapped, sortKey, dir, (m) => {
@@ -628,50 +616,11 @@ export async function registerRoutes(app) {
     return { ...getReportDetail(id), version: version?.version || null };
   });
 
-  // ---- источники данных детальных листов (CSV Revit и Excel экспликации) ----
+  // ---- экспликация продукта для листа сопоставления ----
   app.get('/api/reports/:reportId/data-sources', async (req) => {
     const id = reportIdFromRequest(req);
     requireReport(id);
     return { reportId: id, ...getReportDataSources(id) };
-  });
-
-  app.post('/api/reports/:reportId/data-sources/revit-csv', async (req) => {
-    const id = reportIdFromRequest(req);
-    requireReport(id);
-    const name = String(req.query?.name || '');
-    if (!Buffer.isBuffer(req.body)) throw badRequest('bad_upload', 'Ожидалось содержимое CSV-файла');
-    let file;
-    try {
-      file = saveReportRevitCsv(id, name, req.body);
-    } catch (error) {
-      if (error?.code === 'bad_file_name' || error?.code === 'empty_file') {
-        throw badRequest(error.code, error.message);
-      }
-      throw error;
-    }
-    log.info('CSV отчёта загружен', { reportId: id, name: file.name, size: file.size });
-    return { ok: true, file, ...getReportDetail(id), dataSources: getReportDataSources(id) };
-  });
-
-  app.delete('/api/reports/:reportId/data-sources/revit-csv', async (req) => {
-    const id = reportIdFromRequest(req);
-    requireReport(id);
-    const name = String(req.query?.name || '').trim();
-    let removed = 0;
-    if (name) {
-      let ok = false;
-      try {
-        ok = deleteReportRevitCsv(id, name);
-      } catch (error) {
-        if (error?.code === 'bad_file_name') throw badRequest(error.code, error.message);
-        throw error;
-      }
-      removed = ok ? 1 : 0;
-    } else {
-      removed = clearReportRevitCsv(id);
-    }
-    log.info('CSV отчёта удалён', { reportId: id, name: name || '*', removed });
-    return { ok: true, removed, ...getReportDetail(id), dataSources: getReportDataSources(id) };
   });
 
   app.post('/api/reports/:reportId/data-sources/product-explication', async (req) => {
@@ -734,10 +683,12 @@ export async function registerRoutes(app) {
   app.put('/api/reports/:reportId/models', async (req) => {
     const id = reportIdFromRequest(req);
     const models = Array.isArray(req.body?.models) ? req.body.models : [];
-    const result = setReportModels(id, models);
+    const source = req.body?.source ?? db.metaGet('active_source', 'tangl');
+    if (!['tangl', 'bimcontour', 'dwh'].includes(source)) throw badRequest('bad_source', 'Неизвестный источник данных');
+    const result = setReportModels(id, models, source);
     let apply = null;
-    if (result.setsChanged || result.report.report.needsRecalc) {
-      apply = recalculateReport(id);
+    if (result.report.report.needsRecalc) {
+      apply = recalculateReport(id, { setIds: result.wasDirty ? null : result.addedSetIds });
     }
     const version = rememberReportVersion(id, 'models');
     return {
@@ -763,6 +714,32 @@ export async function registerRoutes(app) {
     }
     const version = rememberReportVersion(id, 'refresh');
     return { ok: true, changed: refreshed.changed, apply, ...getReportDetail(id), version: version?.version || null };
+  });
+
+  app.get('/api/reports/:reportId/export.xlsx', async (req, reply) => {
+    const id = reportIdFromRequest(req);
+    const detail = getReportDetail(id);
+    const { report } = detail;
+    let externalDovnos = null;
+    let externalDovnosError = null;
+    if (report.settings.dovnosSource === 'external') {
+      try {
+        externalDovnos = await resolveExternalCalculation({
+          calculationId: report.settings.dovnosCalculationId || '',
+          reportName: report.name,
+        });
+      } catch (error) {
+        externalDovnosError = error.message || 'Внешний сервис довносов недоступен';
+      }
+    }
+    const file = await buildReportDataWorkbook({ ...detail, externalDovnos, externalDovnosError });
+    const encodedName = encodeURIComponent(file.fileName).replace(/'/g, '%27');
+    return reply
+      .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', `attachment; filename="report.xlsx"; filename*=UTF-8''${encodedName}`)
+      .header('Access-Control-Expose-Headers', 'Content-Disposition')
+      .header('Cache-Control', 'no-store')
+      .send(file.buffer);
   });
 
   // ---- версии отчёта (по аналогии с версиями моделей) -------------------
@@ -1260,18 +1237,32 @@ export async function registerRoutes(app) {
   });
 
   // ---- detail pages (Монолит / Фасад / Двери / Помещения) -----------------
+  app.get('/api/reports/:reportId/tangl-plan-elements', async (req) => {
+    const reportId = reportIdFromRequest(req);
+    if (db.metaGet('active_source', 'tangl') !== 'tangl') return { models: [] };
+    const setIds = req.query?.setIds;
+    const result = await withReportCache({
+      reportId,
+      key: `tangl-plan-elements|${cacheSetIdsKey(setIds)}`,
+      compute: () => getTanglPlanElements({ reportId, setIds }),
+    });
+    return result.value;
+  });
+
   app.get('/api/reports/:reportId/pages/:page', async (req) => {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
+    const source = db.metaGet('active_source', 'tangl');
     const key = `page|${JSON.stringify({
       page: cacheTextKey(page),
       sets: cacheSetIdsKey(q.setIds),
+      source,
     })}`;
-    const result = withReportCache({
+    const result = await withReportCache({
       reportId,
       key,
-      compute: () => getSemanticPage({ reportId, page, setIds: q.setIds }),
+      compute: () => getSemanticPage({ reportId, page, setIds: q.setIds, source }),
     });
     return {
       ...result.value,
@@ -1283,12 +1274,14 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
+    const source = db.metaGet('active_source', 'tangl');
     const key = `page-elements|${JSON.stringify({
       page: cacheTextKey(page),
       select: cacheSelectKey(q.select),
       sets: cacheSetIdsKey(q.setIds),
+      source,
     })}`;
-    const result = withReportCache({
+    const result = await withReportCache({
       reportId,
       key,
       compute: () => getSemanticPageElements({
@@ -1296,6 +1289,7 @@ export async function registerRoutes(app) {
         page,
         setIds: q.setIds,
         select: q.select,
+        source,
       }),
     });
     return { ...result.value, dataVersion: result.dataVersion, cached: result.cached };
@@ -1305,13 +1299,15 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
-    // Ключ плана: page + building + floor; setIds на план не влияет.
+    const source = db.metaGet('active_source', 'tangl');
     const key = `page-plan|${JSON.stringify({
       page: cacheTextKey(page),
       building: cacheTextKey(q.building),
       floor: cacheTextKey(q.floor),
+      source,
+      sets: source === 'bimcontour' ? cacheSetIdsKey(q.setIds) : '',
     })}`;
-    const result = withReportCache({
+    const result = await withReportCache({
       reportId,
       key,
       compute: () => getSemanticPagePlan({
@@ -1319,6 +1315,8 @@ export async function registerRoutes(app) {
         page,
         building: q.building,
         floor: q.floor,
+        setIds: q.setIds,
+        source,
       }),
     });
     return { ...result.value, dataVersion: result.dataVersion, cached: result.cached };
@@ -1340,6 +1338,19 @@ export async function registerRoutes(app) {
         throw notFound('version_not_found', `Версия BimContour не найдена: ${versionId}`);
       }
       throw new ApiError(503, 'bimcontour_unavailable', e.message || 'BimContour Storage недоступен');
+    }
+  });
+
+  app.get('/api/viewer/bimcontour/levels', async (req) => {
+    const versionId = String(req.query?.versionId || '').trim();
+    if (!versionId) throw badRequest('bad_request', 'versionId обязателен');
+    try {
+      return { items: await getBimContourViewerLevels(versionId) };
+    } catch (e) {
+      if (e instanceof bimcontour.BimContourStorageError && e.extra?.status === 404) {
+        throw notFound('version_not_found', `Версия BimContour не найдена: ${versionId}`);
+      }
+      throw new ApiError(503, 'bimcontour_unavailable', e.message || 'Не удалось получить уровни BimContour');
     }
   });
 

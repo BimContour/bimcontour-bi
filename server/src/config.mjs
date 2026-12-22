@@ -12,10 +12,9 @@ export const SEED_DIR = path.join(ROOT, 'server', 'seed');
 export const SEMANTIC_DIR = path.join(SEED_DIR, 'semantic');
 export const WEB_DIST = process.env.WEB_DIST || path.join(ROOT, 'web', 'dist');
 
-// Fallback-пути для Revit CSV и экспликации продукта. Основной способ задания
+// Запасной путь к экспликации продукта. Основной способ задания
 // источников — загрузка файлов в «Настройках» отчёта (они сохраняются в
 // data/reports/<reportId>/); env-переменные нужны только как запасной вариант.
-export const REVIT_ROOMS_DIR = process.env.BIMCONTOUR_BI_REVIT_ROOMS_DIR || '';
 
 export const PRODUCT_EXPLICATION_PATH = process.env.BIMCONTOUR_BI_PRODUCT_EXPLICATION || '';
 

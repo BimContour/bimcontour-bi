@@ -20,6 +20,7 @@ import {
 } from '@/stores/app'
 import { syncSelectedModels } from '@/stores/sync'
 import { fmtInt, shortModelName } from '@/utils/format'
+import { resolveViewerKind } from '@/utils/viewer-kind'
 import Icon from '@/components/common/Icon.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
 import ModelPicker from '@/components/layout/ModelPicker.vue'
@@ -33,10 +34,18 @@ const matrixRef = ref(null)
 const SPLIT_STORAGE_KEY = 'bimcontour:reports:split-ratio'
 
 const general = computed(() => appState.general)
-/** BimContour Viewer показываем, когда в отчёте есть модели BimContour и нет моделей Tangl для 3D. */
+/**
+ * При активном источнике Tangl — всегда Tangl Viewer. BimContour Viewer показываем
+ * только в режиме источника BimContour, когда в отчёте есть модели BimContour
+ * и нет моделей Tangl для 3D.
+ */
 const showBimContourViewer = computed(() => {
   const synced = selectedSyncedModels()
-  return synced.some((model) => isNativeSet(model)) && !synced.some((model) => isTanglViewerSet(model))
+  return resolveViewerKind({
+    activeSource: appState.status?.activeSource,
+    hasNativeModels: synced.some((model) => isNativeSet(model)),
+    hasTanglViewerModels: synced.some((model) => isTanglViewerSet(model)),
+  }) === 'bimcontour'
 })
 const rows = computed(() => general.value?.rows || [])
 const buildings = computed(() => general.value?.buildings || [])

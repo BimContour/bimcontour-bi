@@ -3,7 +3,7 @@
 import * as db from './db.mjs';
 import { getTypes, loadSeedMeta, columnsForTypes } from './seeds.mjs';
 import { getPositions } from './positions.mjs';
-import { getReportDovnos, TEP_SHEET_ID } from './reports.mjs';
+import { getActiveReportSets, getReportDovnos, TEP_SHEET_ID } from './reports.mjs';
 import { ApiError } from './errors.mjs';
 import { createLogger } from './log.mjs';
 import {
@@ -169,15 +169,10 @@ export function buildLeaves(types) {
   return leaves;
 }
 
-function getActiveSets(reportId, setIdsParam) {
+function getActiveSets(reportId, setIdsParam, source) {
   const id = Number(reportId);
-  if (!Number.isInteger(id) || id <= 0) return [];
-  const all = db.getDb().prepare(`
-    SELECT s.* FROM report_sets rs
-    JOIN sync_sets s ON s.set_id = rs.set_id
-    WHERE rs.report_id = ?
-    ORDER BY s.set_id
-  `).all(id);
+  if (!Number.isInteger(id) || id <= 0 || (Array.isArray(setIdsParam) && !setIdsParam.length)) return [];
+  const all = getActiveReportSets(id, source);
   const wanted = parseSetIds(setIdsParam);
   if (!wanted) return all;
   return all.filter((s) => wanted.includes(s.set_id));
@@ -209,6 +204,7 @@ export function getGeneralReport({
   includeEmpty = false,
   sheet = null,
   externalDovnos = null,
+  source,
 } = {}) {
   const started = Date.now();
   const id = Number(reportId);
@@ -226,7 +222,7 @@ export function getGeneralReport({
     ? mergeScopedValues(mergeScopedValues({}, externalDovnosScopes), externalDovnos.tep)
     : null;
   const dovnosByScope = externalActive ? externalDovnosScopes : getReportDovnos(id);
-  const sets = getActiveSets(id, setIds);
+  const sets = getActiveSets(id, setIds, source);
   const ids = setIdsOf(sets);
   const d = db.getDb();
   const buildingValue = building ? String(building).trim() : null;
