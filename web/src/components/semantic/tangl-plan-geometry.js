@@ -42,14 +42,14 @@ export function indexTanglPlan(manager, models) {
         if (!aliases.has(key)) aliases.set(key, floor)
         else if (aliases.get(key) !== floor) aliases.set(key, null)
       }
-      candidates.push({ ...row, versionId: model.versionId, elNum, box, building, floor, level, levelName: name })
+      candidates.push({ ...row, versionId: model.versionId, sceneElNum: elNum, box, building, floor, level, levelName: name })
     }
     for (const row of candidates) {
       const alias = row.level && aliases.get(JSON.stringify([row.building, row.level.name]))
       const floor = row.floor && row.floor !== '—' ? row.floor : alias || row.levelName || row.level?.name
       if (!floor || floor === '—') continue
       row.floor = floor
-      rows.set(row.elNum, row)
+      rows.set(row.sceneElNum, row)
       const key = JSON.stringify([row.building, floor])
       if (!groups.has(key)) groups.set(key, { building: row.building, floor, items: [] })
       groups.get(key).items.push(row)
@@ -163,7 +163,7 @@ export function buildTanglPlan(data, building, floor) {
       height = Math.min(min.y + CUT_HEIGHT, (min.y + max.y) / 2)
       estimated ||= levelCut === undefined
     }
-    candidates.set(row.elNum, { row, height, flat })
+    candidates.set(row.sceneElNum, { row, height, flat })
   }
   const drawn = []
   for (const [id, positions] of collectTanglTriangles(data.manager, candidates)) {
@@ -189,7 +189,8 @@ export function buildTanglPlan(data, building, floor) {
   }
   const scale = 100
   const items = drawn.map(({ row, paths }) => ({
-    id: row.elNum, category: row.category, tanglGuid: row.tanglGuid, name: row.name,
+    id: row.sceneElNum, modelVersionId: row.versionId, elNum: row.elNum, setId: row.setId,
+    building: row.building, floor: row.floor, category: row.category, tanglGuid: row.tanglGuid, name: row.name,
     number: row.number, department: row.department, area: row.area, fill: row.fill, stroke: row.stroke,
     doorType: row.doorType, doorWidth: row.doorWidth, doorHeight: row.doorHeight,
     label: row.number || row.doorType || row.name,

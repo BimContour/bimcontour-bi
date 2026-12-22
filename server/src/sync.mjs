@@ -8,6 +8,7 @@ import { getColumnNames } from './catalog.mjs';
 import * as db from './db.mjs';
 import * as dwh from './sources/dwh.mjs';
 import * as bimcontour from './sources/bimcontour.mjs';
+import { SNAPSHOT_PLAN_FIELDS } from './semantic/snapshot-plan-data.mjs';
 import { loadSeedMeta, computeFieldUnion } from './seeds.mjs';
 import { toNumber, toText } from './matcher.mjs';
 import { allPositionsFieldUnion } from './positions.mjs';
@@ -426,7 +427,7 @@ async function syncItem(job, item, idx, options) {
   job.setStage('prepare', `${item.modelName}: подготовка набора полей`);
   const meta = loadSeedMeta();
   // Поля нужны всем отчётам сразу: в выборку попадает union условий/формул/колонок.
-  const { fields, batches } = computeFieldUnion([], meta, allPositionsFieldUnion());
+  const { fields, batches } = computeFieldUnion([], meta, [...allPositionsFieldUnion(), ...SNAPSHOT_PLAN_FIELDS]);
   // Catalog is informational only: Tangl returns requested properties even when columnNames does not list them.
   try {
     const availableNames = options.source === 'dwh'

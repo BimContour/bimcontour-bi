@@ -5,6 +5,8 @@ import {
   Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Scene, Vector3,
 } from 'three'
 import { buildTanglPlan, indexTanglPlan } from '../src/components/semantic/tangl-plan-geometry.js'
+import { modelElementKey, normalizeRoomRow, planItemKey } from '../src/components/semantic/planUtils.js'
+import { roomFootprintGeometry } from '../src/components/bimcontour-viewer/core/room-footprints.js'
 
 test('Tangl plan uses scene levels, shared vertices, instance transforms and flat room meshes', () => {
   const scene = new Scene()
@@ -65,5 +67,23 @@ test('Tangl plan uses scene levels, shared vertices, instance transforms and fla
   const roomPath = plan.items.find((item) => item.number === '101').path
   assert.equal((roomPath.match(/ Z/g) || []).length, 1)
   assert.equal((roomPath.match(/[ML]/g) || []).length, 4)
+  const planRoom = plan.items.find((item) => item.number === '101')
+  assert.equal(planItemKey(planRoom), modelElementKey({ modelVersionId: 'v', elNum: 3 }))
+  assert.equal(planItemKey(planRoom), normalizeRoomRow({ modelVersionId: 'v', elNum: 3, number: '101' }).key)
   assert.equal(buildTanglPlan(data, 'A', 'Уровень 2'), null)
+})
+
+test('a BimContour room boundary creates a pickable footprint with a hole', () => {
+  const geometry = roomFootprintGeometry({
+    modelVersionId: 'bcv-1', elNum: 9, elevation: 3,
+    boundary: '0,0;4,0;4,4;0,4|1,1;2,1;2,2;1,2',
+  })
+  assert.equal(modelElementKey(geometry), 'bcv-1:9')
+  assert.equal(geometry.roomFootprint, true)
+  let area = 0
+  for (let i = 0; i < geometry.indices.length; i += 3) {
+    const [a, b, c] = geometry.indices.slice(i, i + 3).map((vertex) => geometry.positions.slice(vertex * 3, vertex * 3 + 3))
+    area += Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2
+  }
+  assert.equal(area, 15)
 })

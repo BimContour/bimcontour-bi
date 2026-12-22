@@ -1725,7 +1725,6 @@ export const mockApi = {
       const report = mockReports.find((item) => String(item.id) === String(reportId)) || mockReports[0]
       return {
         reportId: report?.id ?? null,
-        revit: { source: 'none', dir: '', uploaded: [], defaultDir: '', demo: true },
         productExplication: {
           source: 'none',
           path: '',
@@ -1735,24 +1734,6 @@ export const mockApi = {
           demo: true,
         },
       }
-    }, 40),
-
-  reportUploadRevitCsv: () =>
-    respond(() => {
-      throw new ApiError({
-        code: 'demo',
-        message: 'Демо-режим: загрузка CSV доступна только с backend',
-        status: 400,
-      })
-    }, 40),
-
-  reportDeleteRevitCsv: () =>
-    respond(() => {
-      throw new ApiError({
-        code: 'demo',
-        message: 'Демо-режим: удаление CSV доступно только с backend',
-        status: 400,
-      })
     }, 40),
 
   reportUploadProductExplication: () =>

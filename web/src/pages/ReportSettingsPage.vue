@@ -197,23 +197,17 @@ function refreshCalculations() {
   return loadCalculations({ refresh: true })
 }
 
-/* ---- источники данных отчёта: Revit CSV и экспликация продукта ---- */
+/* ---- экспликация продукта ---- */
 const sources = ref(null)
 const sourcesLoading = ref(false)
 const sourcesError = ref('')
-const uploadingRevit = ref(false)
 const uploadingProduct = ref(false)
 const deletingSource = ref('')
-const revitInput = ref(null)
 const productInput = ref(null)
 let sourcesSeq = 0
 
-const uploadedRevit = computed(() =>
-  Array.isArray(sources.value?.revit?.uploaded) ? sources.value.revit.uploaded : [])
 const uploadedProduct = computed(() => sources.value?.productExplication?.uploaded || null)
-const revitSource = computed(() => sources.value?.revit?.source || 'none')
 const productSource = computed(() => sources.value?.productExplication?.source || 'none')
-const revitDefaultDir = computed(() => String(sources.value?.revit?.defaultDir || ''))
 const productDefaultPath = computed(() => String(sources.value?.productExplication?.defaultPath || ''))
 
 function fmtBytes(bytes) {
@@ -262,49 +256,9 @@ function applySourceResult(result, message = '') {
   return result
 }
 
-function openRevitPicker() {
-  if (demo.value || uploadingRevit.value || !hasReport.value) return
-  revitInput.value?.click()
-}
-
 function openProductPicker() {
   if (demo.value || uploadingProduct.value || !hasReport.value) return
   productInput.value?.click()
-}
-
-async function onRevitFilesSelected(event) {
-  const input = event.target
-  const files = [...(input.files || [])]
-  if (!files.length) return
-  const reportId = appState.reportId
-  if (!reportId) return
-  uploadingRevit.value = true
-  let uploaded = 0
-  const errors = []
-  try {
-    await flushReportSettingsSave()
-    for (const file of files) {
-      try {
-        const result = await api.reportUploadRevitCsv(reportId, file.name, file)
-        applySourceResult(result)
-        uploaded += 1
-      } catch (error) {
-        errors.push(`${file.name}: ${error.message}`)
-      }
-    }
-    if (uploaded) {
-      showToast(
-        `Загружено CSV: ${uploaded}${errors.length ? `, ошибок: ${errors.length}` : ''}`,
-        errors.length ? 'info' : 'success',
-        5000,
-      )
-    }
-    if (errors.length) showToast(errors[0], 'error', 8000)
-    await loadSources()
-  } finally {
-    uploadingRevit.value = false
-    input.value = ''
-  }
 }
 
 async function onProductFileSelected(event) {
@@ -324,40 +278,6 @@ async function onProductFileSelected(event) {
   } finally {
     uploadingProduct.value = false
     input.value = ''
-  }
-}
-
-async function deleteRevitFile(file) {
-  if (demo.value || deletingSource.value) return
-  const reportId = appState.reportId
-  if (!reportId) return
-  deletingSource.value = `revit:${file.name}`
-  try {
-    await flushReportSettingsSave()
-    const result = await api.reportDeleteRevitCsv(reportId, file.name)
-    applySourceResult(result, `Удалён CSV: ${file.name}`)
-    await loadSources()
-  } catch (error) {
-    showToast(`Не удалось удалить CSV: ${error.message}`, 'error', 8000)
-  } finally {
-    deletingSource.value = ''
-  }
-}
-
-async function clearRevitFiles() {
-  if (demo.value || deletingSource.value || !uploadedRevit.value.length) return
-  const reportId = appState.reportId
-  if (!reportId) return
-  deletingSource.value = 'revit:*'
-  try {
-    await flushReportSettingsSave()
-    const result = await api.reportDeleteRevitCsv(reportId, '')
-    applySourceResult(result, 'Загруженные CSV удалены')
-    await loadSources()
-  } catch (error) {
-    showToast(`Не удалось очистить CSV: ${error.message}`, 'error', 8000)
-  } finally {
-    deletingSource.value = ''
   }
 }
 
@@ -485,76 +405,6 @@ async function deleteProductFile() {
         <div class="pbi-card__body settings-card__body">
           <div v-if="sourcesError" class="settings-row__status settings-row__status--error tiny">
             {{ sourcesError }}
-          </div>
-
-          <div class="settings-row settings-row--source">
-            <div class="settings-row__text">
-              <span class="settings-row__label">Revit CSV: план, помещения, двери, сверка</span>
-              <span class="settings-row__hint tiny">
-                Загрузите CSV-файлы выгрузки Revit (можно несколько, например
-                Revit_Rooms_And_Doors_Data_1.csv, _2.csv, _s.csv). Файлы сохраняются для отчёта;
-                загруженные CSV можно заменить или удалить.
-                <template v-if="revitSource === 'default' && revitDefaultDir">
-                  Сейчас используется папка по умолчанию: <code>{{ revitDefaultDir }}</code>.
-                </template>
-                <template v-else-if="revitSource === 'none'">CSV ещё не загружены.</template>
-              </span>
-            </div>
-            <div class="settings-row__control">
-              <input
-                ref="revitInput"
-                class="settings-page__file-input"
-                type="file"
-                accept=".csv,text/csv"
-                multiple
-                aria-label="Выбрать CSV-файлы Revit"
-                @change="onRevitFilesSelected"
-              />
-              <button
-                type="button"
-                class="pbi-btn pbi-btn--sm pbi-btn--primary settings-page__upload-revit"
-                :disabled="demo || uploadingRevit || !hasReport"
-                title="Загрузить CSV-файлы выгрузки Revit и сохранить их для отчёта"
-                @click="openRevitPicker"
-              >
-                <span v-if="uploadingRevit" class="pbi-spinner pbi-spinner--sm pbi-spinner--light" />
-                <Icon v-else name="upload" :size="11" />
-                {{ uploadingRevit ? 'Загружаю…' : 'Загрузить CSV' }}
-              </button>
-              <button
-                v-if="uploadedRevit.length"
-                type="button"
-                class="pbi-btn pbi-btn--sm settings-page__clear-revit"
-                :disabled="demo || Boolean(deletingSource)"
-                title="Удалить все загруженные CSV отчёта"
-                @click="clearRevitFiles"
-              >
-                Очистить
-              </button>
-            </div>
-            <div v-if="uploadedRevit.length" class="settings-data-files">
-              <div
-                v-for="file in uploadedRevit"
-                :key="file.name"
-                class="settings-data-file"
-                :data-file="file.name"
-              >
-                <span class="settings-data-file__name" :title="file.name">{{ file.name }}</span>
-                <span class="settings-data-file__meta tiny">
-                  {{ fmtBytes(file.size) }} · {{ fmtDateTime(file.updatedAt) }}
-                </span>
-                <button
-                  type="button"
-                  class="pbi-btn pbi-btn--xs pbi-btn--ghost settings-data-file__delete"
-                  :disabled="demo || Boolean(deletingSource)"
-                  :aria-label="`Удалить ${file.name}`"
-                  title="Удалить CSV"
-                  @click="deleteRevitFile(file)"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
           </div>
 
           <div class="settings-row settings-row--source">

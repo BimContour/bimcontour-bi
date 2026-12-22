@@ -2,9 +2,9 @@
 //
 // dataVersion — непрозрачная строка (sha1 от детерминированного JSON) снимка
 // исходных данных отчёта: строки отчёта, довносы из settings, позиции, типы,
-// снимок наборов (report_sets JOIN sync_sets), подпись Revit CSV и подпись
+// снимок наборов (report_sets JOIN sync_sets), подпись
 // экспликации продукта (Excel). Меняется при пересчёте, изменении
-// позиций/типов/довносов, смене снимка наборов, Revit CSV или экспликации;
+// позиций/типов/довносов, смене снимка наборов, экспликации;
 // не меняется от фильтров/графики/имени отчёта и от новой синхронизации,
 // пока снимок отчёта не обновлён («Обновить отчёт»).
 //
@@ -15,12 +15,11 @@
 // чтения/записи кэша не должны ломать запрос.
 //
 // ВАЖНО: модуль не импортирует reports.mjs/report.mjs — иначе цикл импортов.
-// Разрешены только db.mjs, node:crypto, report-sources.mjs, semantic/revit-csv.mjs
+// Разрешены только db.mjs, node:crypto, report-sources.mjs
 // и semantic/product-explication.mjs.
 import { createHash } from 'node:crypto';
 import * as db from './db.mjs';
-import { getReportProductExplicationPath, getReportRevitDir } from './report-sources.mjs';
-import { revitDataSignature } from './semantic/revit-csv.mjs';
+import { getReportProductExplicationPath } from './report-sources.mjs';
 import { productExplicationSignature } from './semantic/product-explication.mjs';
 
 /** Версия схемы хэша: увеличивать при изменении состава данных в dataVersion. */
@@ -124,7 +123,6 @@ function versionDovnos(raw) {
  *  - report_positions: id, data_json, updated_at (ORDER BY id);
  *  - report_types: id, data_json, updated_at (ORDER BY id);
  *  - report_sets JOIN sync_sets: параметры набора и даты (ORDER BY set_id);
- *  - подпись Revit CSV (ok|dir|name:mtime:size... / empty|dir / error|dir|...).
  * Настройки отображения (building/search/includeEmpty/viewer/sheetSettings),
  * имя отчёта и выбор моделей вне снимка не входят.
  */
@@ -154,13 +152,6 @@ export function reportDataVersion(reportId) {
         ORDER BY s.set_id`).all(id)
     : [];
 
-  let revit = null;
-  try {
-    revit = revitDataSignature({ dir: getReportRevitDir(id) });
-  } catch (error) {
-    // Подпись CSV не должна ронять версию/запрос: фиксируем ошибку в данных хэша.
-    revit = `error|${error?.code || error?.message || 'unknown'}`;
-  }
   let productExplication = null;
   try {
     productExplication = productExplicationSignature({ path: getReportProductExplicationPath(id) });
@@ -208,7 +199,6 @@ export function reportDataVersion(reportId) {
       syncedAt: row.synced_at ?? null,
       addedAt: row.report_added_at ?? null,
     })),
-    revit,
     productExplication,
   };
 

@@ -40,8 +40,7 @@ import { ApiError, badRequest, notFound, conflict } from './errors.mjs';
 import { createLogger } from './log.mjs';
 import { listExternalCalculations, resolveExternalCalculation } from './external-dovnos.mjs';
 import {
-  clearReportRevitCsv, deleteReportProductExplication, deleteReportRevitCsv,
-  getReportDataSources, saveReportProductExplication, saveReportRevitCsv,
+  deleteReportProductExplication, getReportDataSources, saveReportProductExplication,
 } from './report-sources.mjs';
 
 const log = createLogger('api');
@@ -616,50 +615,11 @@ export async function registerRoutes(app) {
     return { ...getReportDetail(id), version: version?.version || null };
   });
 
-  // ---- источники данных детальных листов (CSV Revit и Excel экспликации) ----
+  // ---- экспликация продукта для листа сопоставления ----
   app.get('/api/reports/:reportId/data-sources', async (req) => {
     const id = reportIdFromRequest(req);
     requireReport(id);
     return { reportId: id, ...getReportDataSources(id) };
-  });
-
-  app.post('/api/reports/:reportId/data-sources/revit-csv', async (req) => {
-    const id = reportIdFromRequest(req);
-    requireReport(id);
-    const name = String(req.query?.name || '');
-    if (!Buffer.isBuffer(req.body)) throw badRequest('bad_upload', 'Ожидалось содержимое CSV-файла');
-    let file;
-    try {
-      file = saveReportRevitCsv(id, name, req.body);
-    } catch (error) {
-      if (error?.code === 'bad_file_name' || error?.code === 'empty_file') {
-        throw badRequest(error.code, error.message);
-      }
-      throw error;
-    }
-    log.info('CSV отчёта загружен', { reportId: id, name: file.name, size: file.size });
-    return { ok: true, file, ...getReportDetail(id), dataSources: getReportDataSources(id) };
-  });
-
-  app.delete('/api/reports/:reportId/data-sources/revit-csv', async (req) => {
-    const id = reportIdFromRequest(req);
-    requireReport(id);
-    const name = String(req.query?.name || '').trim();
-    let removed = 0;
-    if (name) {
-      let ok = false;
-      try {
-        ok = deleteReportRevitCsv(id, name);
-      } catch (error) {
-        if (error?.code === 'bad_file_name') throw badRequest(error.code, error.message);
-        throw error;
-      }
-      removed = ok ? 1 : 0;
-    } else {
-      removed = clearReportRevitCsv(id);
-    }
-    log.info('CSV отчёта удалён', { reportId: id, name: name || '*', removed });
-    return { ok: true, removed, ...getReportDetail(id), dataSources: getReportDataSources(id) };
   });
 
   app.post('/api/reports/:reportId/data-sources/product-explication', async (req) => {
@@ -1280,11 +1240,12 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     if (db.metaGet('active_source', 'tangl') !== 'tangl') return { models: [] };
     const setIds = req.query?.setIds;
-    return withReportCache({
+    const result = await withReportCache({
       reportId,
       key: `tangl-plan-elements|${cacheSetIdsKey(setIds)}`,
       compute: () => getTanglPlanElements({ reportId, setIds }),
-    }).value;
+    });
+    return result.value;
   });
 
   app.get('/api/reports/:reportId/pages/:page', async (req) => {

@@ -2,7 +2,7 @@ import { meshSection } from '../../../shared/plan-section.mjs';
 import { BUILDING_FIELD, FLOOR_FIELD } from '../config.mjs';
 import { ApiError } from '../errors.mjs';
 import { fetchTable, getGeometry } from '../sources/bimcontour.mjs';
-import { floorText, indexPlanRows, parseCsvNumber } from './revit-csv.mjs';
+import { floorText, indexPlanRows, planNumber } from './model-plan-data.mjs';
 
 const CATEGORIES = { room: 'Помещение', door: 'Дверь', wall: 'Стена', window: 'Окно', column: 'Колонна' };
 const LEGACY_CATEGORIES = new Map([
@@ -76,18 +76,18 @@ export async function getBimContourPlanData(sets) {
           ? explicitFloor : floorByLevel.get(JSON.stringify([building, level])) || floorText(level);
         rows.push({
           kind, category, versionId, guid: String(row.Guid).toLowerCase(),
+          setId: set.set_id, elNum: planNumber(row.ElNum),
           elementId: `${versionId}:${row.Id || row.Guid}`,
           tanglGuid: String(row.ElementGuid || row.Guid).toLowerCase(),
-          building, floor, elevation: parseCsvNumber(row['Plan.Elevation']),
+          building, floor, level, elevation: planNumber(row['Plan.Elevation']),
           roomBoundary: text(row['Plan.RoomBoundary']),
           number: text(row['Plan.RoomNumber']), name: text(row['Plan.RoomName'] || row.Name),
-          department: text(row['Plan.RoomDepartment']), area: parseCsvNumber(row['Plan.RoomArea']),
+          department: text(row['Plan.RoomDepartment']), area: planNumber(row['Plan.RoomArea']),
           doorType: text(row["Pars['KS_Тип помещения']"] || row['Pars.KS_Тип помещения'] || row.Type),
-          doorWidth: parseCsvNumber(row['Plan.DoorWidth'] ?? row['Pars.Ширина'] ?? row['Pars.Тип.Pars.Ширина']
+          doorWidth: planNumber(row['Plan.DoorWidth'] ?? row['Pars.Ширина'] ?? row['Pars.Тип.Pars.Ширина']
             ?? row['Pars.Width'] ?? row['Pars.Тип.Pars.Width']),
-          doorHeight: parseCsvNumber(row['Plan.DoorHeight'] ?? row['Pars.Высота'] ?? row['Pars.Тип.Pars.Высота']
+          doorHeight: planNumber(row['Plan.DoorHeight'] ?? row['Pars.Высота'] ?? row['Pars.Тип.Pars.Высота']
             ?? row['Pars.Height'] ?? row['Pars.Тип.Pars.Height']),
-          path: '', viewBoxW: null, viewBoxH: null,
         });
       }
     }
@@ -101,18 +101,7 @@ export async function getBimContourPlanData(sets) {
   } else if (!rows.some((row) => row.roomBoundary)) {
     warnings.push('В выбранных моделях BimContour отсутствуют контуры помещений. Обновите выгрузку из Revit.');
   }
-  const data = indexPlanRows(rows, warnings);
-  // The same element can occur in two selected versions. Door matches are version-local.
-  data.doorsByGuid = new Map(data.doorRows.map((row) => [`${row.versionId}:${row.tanglGuid}`, row]));
-  return { ...data, native: true };
-}
-
-export function bimContourFloors(data, compareBuilding, compareFloor) {
-  return [...data.plan.values()].filter(({ floor }) => floor !== '—').map(({ building, floor }) => {
-    const doors = data.floorsDoors.get(building)?.get(floor)?.doors ?? 0;
-    const rooms = data.floorsRooms.get(building)?.get(floor) ?? { rooms: 0, area: 0 };
-    return { building, floor, doors, ...rooms, label: /^-?\d+(?:\.\d+)?$/.test(floor) ? `Этаж ${floor}` : floor };
-  }).sort((a, b) => compareBuilding(a.building, b.building) || compareFloor(a.floor, b.floor));
+  return indexPlanRows(rows, warnings);
 }
 
 function decodeBoundary(textValue) {

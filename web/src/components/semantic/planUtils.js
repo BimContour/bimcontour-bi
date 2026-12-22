@@ -9,7 +9,13 @@ export function normalizeGuid(value) {
   return String(value ?? '').trim().toLowerCase()
 }
 
-/** Этаж как строка: KSlvlnum из CSV; «1.0» → «1», «-2» остаётся «-2». */
+export function modelElementKey(item) {
+  const version = String(item?.modelVersionId || item?.versionId || '').trim().toLowerCase()
+  const elNum = item?.elNum === null || item?.elNum === undefined ? NaN : Number(item.elNum)
+  return version && Number.isInteger(elNum) ? `${version}:${elNum}` : ''
+}
+
+/** Этаж как строка: «1.0» → «1», «-2» остаётся «-2». */
 export function normalizeFloor(value) {
   if (value === null || value === undefined) return ''
   let text = String(value).trim()
@@ -53,7 +59,7 @@ export function compareFloors(a, b) {
  */
 export function planItemKey(item) {
   if (!item || typeof item !== 'object') return ''
-  const guid = normalizeGuid(item.tanglGuid)
+  const guid = modelElementKey(item) || normalizeGuid(item.tanglGuid)
   if (guid) return guid
   const category = String(item.category ?? '').trim()
   const number = item.number !== undefined && item.number !== null ? String(item.number).trim() : ''
@@ -65,7 +71,7 @@ export function planItemKey(item) {
 /** Ключ строки помещения (tanglGuid — приоритетно, иначе категория + номер). */
 export function roomRowKey(row) {
   if (!row || typeof row !== 'object') return ''
-  const guid = normalizeGuid(row.tanglGuid)
+  const guid = modelElementKey(row) || normalizeGuid(row.tanglGuid)
   if (guid) return guid
   const values = row.values && typeof row.values === 'object' ? row.values : {}
   const number = row.number ?? values.number ?? row.label ?? row.id ?? ''
@@ -87,6 +93,9 @@ export function normalizeRoomRow(row, index = 0) {
     area: source.area ?? values.area ?? null,
     color: source.color || '#D9D9D9',
     tanglGuid: source.tanglGuid ?? values.tanglGuid ?? '',
+    modelVersionId: source.modelVersionId ?? '',
+    elNum: source.elNum ?? null,
+    setId: source.setId ?? null,
     elementId: source.elementId ?? values.elementId ?? null,
   }
   return { ...normalized, key: roomRowKey(normalized) }

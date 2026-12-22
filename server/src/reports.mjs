@@ -20,7 +20,7 @@ export const DEFAULT_REPORT_NAME = 'Бюджетный отчёт';
 export const GENERAL_SHEET_ID = 'general';
 /** Лист «ТЭП»: ручные метрики (площадь ГПЗУ, периметр, вертикальный транспорт и т.п.). */
 export const TEP_SHEET_ID = 'tep';
-/** Лист «Сопоставление помещений»: экспликация продукта × помещения Revit CSV. */
+/** Лист «Сопоставление помещений»: экспликация продукта и помещения BIM-модели. */
 export const COMPARISON_SHEET_ID = 'comparison';
 export const DEFAULT_REPORT_SHEETS = Object.freeze([
   { id: GENERAL_SHEET_ID, name: 'Общее', order: 0 },

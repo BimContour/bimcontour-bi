@@ -196,7 +196,9 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   ].includes(key)))];
   const storage = await startFakeStorage(rows, fields);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimcontour-bi-native-http-'));
-  fs.writeFileSync(path.join(tempDir, 'legacy.csv'), [
+  const legacyDir = path.join(tempDir, 'reports', '1', 'revit-csv');
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'legacy.csv'), [
     'Building;KSlvlnum;Category;Number;Path_D;ViewBoxW;ViewBoxH',
     'Корпус A;2;Помещение;CSV-201;M0,0 L20,0 L20,20 Z;20;20',
   ].join('\n'));
@@ -211,7 +213,6 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
       HOST: '127.0.0.1',
       BIMCONTOUR_DATA_DIR: tempDir,
       BIMCONTOUR_STORAGE_URL: storage.url,
-      BIMCONTOUR_BI_REVIT_ROOMS_DIR: tempDir,
       TANGL_CFG_PATH: path.join(tempDir, 'missing-token.cfg'),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -255,8 +256,13 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
     const insert = db.prepare(`INSERT INTO sync_sets
       (source, model_id, model_name, version_id, version_index, version_date, elements, fields, field_names_json, synced_at)
       VALUES ('tangl', ?, ?, ?, 1, ?, 0, 0, '[]', ?)`);
-    insert.run('newer', 'Новая модель', 'tg-newer', '2026-03-01T10:00:00Z', '2026-03-01T10:00:00Z');
+    const tanglSet = insert.run('newer', 'Новая модель', 'tg-newer', '2026-03-01T10:00:00Z', '2026-03-01T10:00:00Z');
     insert.run('older', 'Старая модель', 'tg-older', '2026-02-01T10:00:00Z', '2026-03-02T10:00:00Z');
+    db.prepare(`INSERT INTO elements (set_id, guid, element_guid, el_num, category, name, model_version_id, building, floor, data_json)
+      VALUES (?, 'tg-room', 'revit-room-id', 7, 'Помещения', 'Помещение Tangl', 'tg-newer', 'Корпус A', '2', ?)`)
+      .run(Number(tanglSet.lastInsertRowid), JSON.stringify({
+        'Pars.Номер': 'T-201', 'Pars.Площадь': 21, 'Pars.KS_Назначение': 'Кладовая',
+      }));
   } finally {
     db.close();
   }
@@ -376,11 +382,15 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal(nativePlan.status, 200);
   assert.deepEqual(nativePlan.body.items.map((item) => item.category), ['Помещение', 'Колонна']);
   assert.equal(nativePlan.body.items[0].number, '201');
+  assert.equal(nativePlan.body.items[0].modelVersionId, storage.versionId);
+  assert.equal(nativePlan.body.items[0].elNum, 6);
   assert.equal(nativePlan.body.items[0].path.match(/ Z/g).length, 2);
   assert.ok(nativePlan.body.warnings.some((warning) => warning.includes('боксам')));
   const premises = await call(`/reports/1/pages/premises?setIds=${setId}`);
   assert.equal(premises.body.rows[0].number, '201');
   assert.equal(premises.body.rows[0].floor, '2');
+  assert.equal(premises.body.rows[0].elNum, 6);
+  assert.equal(premises.body.footprints[0].elNum, 6);
   const comparison = await call(`/reports/1/pages/comparison/plan?${floorQuery('Корпус A', '2')}`);
   assert.deepEqual(comparison.body.items, nativePlan.body.items);
   const doorPlan = await call(`/reports/1/pages/doors/plan?${floorQuery('Корпус B', '1')}`);
@@ -411,11 +421,17 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.deepEqual(tanglReport.body.report.settings.models.map((item) => item.modelId), ['newer', 'older']);
   const leaked = await call(`/reports/1/report/general?sheet=general&setIds=${setId}`);
   assert.equal(leaked.body.kpi.elements, 0);
-  const csvPlan = await call(roomPlan);
-  assert.equal(csvPlan.body.items[0].number, 'CSV-201');
-  assert.equal(csvPlan.body.items[0].path, 'M0,0 L20,0 L20,20 Z');
-  const csvPremises = await call('/reports/1/pages/premises');
-  assert.equal(csvPremises.body.rows[0].number, 'CSV-201');
+  assert.deepEqual((await call(roomPlan)).body.items, []);
+  const tanglPremises = await call('/reports/1/pages/premises');
+  assert.equal(tanglPremises.body.rows[0].number, 'T-201');
+  assert.equal(tanglPremises.body.rows[0].area, 21);
+  assert.equal(tanglPremises.body.rows[0].elNum, 7);
+  const tanglComparison = await call('/reports/1/pages/comparison');
+  assert.equal(tanglComparison.body.rows[0].numberBim, 'T-201');
+  assert.equal(tanglComparison.body.rows[0].elements[0].elNum, 7);
+  const tanglPlanData = await call('/reports/1/tangl-plan-elements');
+  assert.equal(tanglPlanData.body.models[0].items[0].number, 'T-201');
+  assert.equal(tanglPlanData.body.models[0].items[0].elNum, 7);
   await call('/sources/active', { method: 'PUT', body: { source: 'bimcontour' } });
   assert.deepEqual((await call(roomPlan)).body.items, nativePlan.body.items);
   const savedWhileInactive = await call('/reports/1/models', {

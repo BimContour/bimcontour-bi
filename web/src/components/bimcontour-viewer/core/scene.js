@@ -98,16 +98,18 @@ export class BimContourScene {
     this.camera.updateProjectionMatrix()
   }
 
-  materialFor(color) {
-    let material = this.materials.get(color)
+  materialFor(color, footprint = false) {
+    const key = footprint ? `room:${color}` : color
+    let material = this.materials.get(key)
     if (!material) {
       material = new THREE.MeshStandardMaterial({
         color,
         roughness: 0.78,
         metalness: 0.04,
         side: THREE.DoubleSide,
+        ...(footprint ? { transparent: true, opacity: 0.28, depthWrite: false } : {}),
       })
-      this.materials.set(color, material)
+      this.materials.set(key, material)
     }
     return material
   }
@@ -145,7 +147,7 @@ export class BimContourScene {
           geometry.computeVertexNormals()
           geometry.computeBoundingBox()
           geometry.computeBoundingSphere()
-          const mesh = new THREE.Mesh(geometry, this.materialFor(color))
+          const mesh = new THREE.Mesh(geometry, this.materialFor(color, item.roomFootprint))
           mesh.userData.item = item
           this.root.add(mesh)
           this.pickables.push(mesh)

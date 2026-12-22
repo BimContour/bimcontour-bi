@@ -93,15 +93,14 @@ HTTP-клиент, своего хранилища выгрузок и приё�
 | GET | `/reports/:reportId/report/selection-index` | Индекс выбора для 3D-вьюера |
 | GET | `/reports/:reportId/pages/:page` | Данные детального листа (`monolith`, `facade`, `doors`, `premises`, `comparison`) |
 | GET | `/reports/:reportId/pages/:page/elements` | Элементы выбранного узла детального листа |
-| GET | `/reports/:reportId/pages/:page/plan` | Данные SVG-плана помещений/дверей |
+| GET | `/reports/:reportId/pages/:page/plan` | Данные SVG-плана BimContour. Tangl строит срез в браузере |
 | GET | `/reports/:reportId/tangl-plan-elements` | Атрибуты элементов выбранных наборов Tangl для среза геометрии в браузере |
 
 ## Источники отчёта и довносы
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/reports/:reportId/data-sources` | Какие файлы Revit CSV и экспликации загружены |
-| POST / DELETE | `/reports/:reportId/data-sources/revit-csv` | Загрузка / удаление CSV Revit |
+| GET | `/reports/:reportId/data-sources` | Загруженная экспликация продукта |
 | POST / DELETE | `/reports/:reportId/data-sources/product-explication` | Загрузка / удаление экспликации Excel |
 | GET | `/dovnos-external/calculations` | Список расчётов внешнего сервиса (если он настроен) |
 
@@ -115,7 +114,6 @@ HTTP-клиент, своего хранилища выгрузок и приё�
 | `TANGL_CFG_PATH` | Путь к конфигу Revit-плагина Tangl с токеном |
 | `BIMCONTOUR_TANGL_COMPANY_ID` | Необязательный запасной ID компании, если его нет в JWT/конфиге |
 | `BIMCONTOUR_BI_DOVNOS_URL` | Адрес внешнего сервиса довносов (по умолчанию локальный `:8770`) |
-| `BIMCONTOUR_BI_REVIT_ROOMS_DIR` | Запасной каталог CSV Revit, если файлы не загружены в отчёт |
 | `BIMCONTOUR_BI_PRODUCT_EXPLICATION` | Запасной путь к экспликации Excel |
 | `BIMCONTOUR_BI_URL` | Адрес API для CLI (`tools/cli/server.mjs`, `sync.mjs`) |
 

@@ -35,6 +35,7 @@ const props = defineProps({
   legend: { type: Array, default: () => [] },
   /** Ключ выбранного элемента плана (planItemKey) для подсветки. */
   selectedKey: { type: String, default: '' },
+  selectedKeys: { type: Array, default: () => [] },
   title: { type: String, default: 'План этажа' },
   /** Категории, по которым можно кликать. */
   selectableCategories: { type: Array, default: () => ['Помещение', 'Дверь'] },
@@ -150,7 +151,7 @@ const requestKey = computed(() =>
     modelLoading.value,
     String(props.building || ''),
     normalizeFloor(props.floor),
-    // dataVersion меняется при обновлении Revit CSV/отчёта — план перечитывается,
+    // dataVersion меняется при обновлении отчёта — план перечитывается,
     // при неизменной версии F5 берёт план из IndexedDB (см. loadPlan).
     appState.reportDataVersion || '',
   ].join('\u0001'),
@@ -220,8 +221,6 @@ async function loadPlan() {
   const dataVersion = appState.reportDataVersion || ''
   const cacheKey = JSON.stringify(['plan', reportId, page, building, floor, source,
     source === 'bimcontour' ? props.setIds : ''])
-  /* Клиентский кэш плана: версия данных включает подпись Revit CSV, поэтому
-     обновлённая выгрузка/пересчёт отчёта дают промах, а F5 — попадание. */
   if (dataVersion && source === 'bimcontour') {
     const cached = await getCachedReport(cacheKey, dataVersion)
     if (seq !== loadSeq.value) return
@@ -245,21 +244,9 @@ async function loadPlan() {
     } catch (error) {
       modelError.value = error?.message || 'Не удалось построить срез Tangl.'
     }
-    const expected = page === 'doors' ? 'Дверь' : 'Помещение'
-    let result = modelPlan
-    if (!modelPlan?.items.some((item) => item.category === expected)) {
-      const csv = await api.reportPlan({ reportId, page, setIds: props.setIds || undefined, building, floor })
-        .catch((error) => { if (!modelPlan) throw error; return null })
-      if (csv?.items?.some((item) => item.path) && (!modelPlan || csv.items.some((item) => item.category === expected && item.path))) {
-        result = modelKey.value
-          ? { ...csv, warnings: [...(csv.warnings || []), modelError.value || `В геометрии Tangl нет элементов категории «${expected}». Показан план из Revit CSV.`] }
-          : csv
-      } else if (modelPlan) {
-        result = { ...modelPlan, warnings: [...modelPlan.warnings, `В геометрии Tangl нет элементов категории «${expected}».`] }
-      } else {
-        result = csv
-      }
-    }
+    const result = source === 'bimcontour'
+      ? await api.reportPlan({ reportId, page, setIds: props.setIds || undefined, building, floor })
+      : modelPlan
     if (seq !== loadSeq.value) return
     plan.value = result && typeof result === 'object' ? result : null
     /* В кэш пишем исходный ответ, а не reactive-прокси plan.value: IndexedDB
@@ -366,7 +353,10 @@ const svgLabel = computed(() => {
 /* ---------------------------------------------------------------- */
 /* выбор / наведение                                                 */
 /* ---------------------------------------------------------------- */
-const selectedKeyNorm = computed(() => String(props.selectedKey || '').trim())
+const selectedKeySet = computed(() => new Set(
+  [props.selectedKey, ...props.selectedKeys].map((key) => String(key || '').trim()).filter(Boolean),
+))
+const selectedKeyNorm = computed(() => decorated.value.find((item) => selectedKeySet.value.has(item.matchKey))?.matchKey || '')
 
 function findItem(key) {
   if (!key) return null
@@ -387,7 +377,7 @@ const infoColor = computed(() => {
 })
 
 function isSelected(item) {
-  return Boolean(selectedKeyNorm.value) && item.matchKey === selectedKeyNorm.value
+  return selectedKeySet.value.has(item.matchKey)
 }
 
 function onItemEnter(item) {
@@ -726,7 +716,7 @@ function retry() {
           <div class="floor-plan__canvas" :style="canvasStyle">
             <svg
               class="floor-plan__svg"
-              :data-geometry-source="plan?.geometrySource || (planSource === 'bimcontour' ? 'bimcontour' : 'revit-csv')"
+              :data-geometry-source="plan?.geometrySource || planSource"
               :viewBox="viewBox"
               preserveAspectRatio="xMidYMid meet"
               role="img"
@@ -737,7 +727,7 @@ function retry() {
           <path
             v-for="item in rooms"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path, modelContours]"
+            v-memo="[item.key, selectedKeySet, item.raw.fill, item.raw.stroke, item.raw.path, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--room floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"
@@ -805,7 +795,7 @@ function retry() {
           <path
             v-for="item in doors"
             :key="item.key"
-            v-memo="[item.key, selectedKeyNorm, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, modelContours]"
+            v-memo="[item.key, selectedKeySet, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--door floor-plan__item--clickable"
             :class="{ 'is-selected': isSelected(item) }"

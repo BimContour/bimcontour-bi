@@ -1,6 +1,6 @@
 // Расчёт листа «Сопоставление помещений».
 //
-// Соединяет экспликацию продукта (Excel) и помещения Revit (CSV) по ключу
+// Соединяет экспликацию продукта (Excel) и помещения BIM-моделей по ключу
 // «корпус | этаж | номер». Корпуса и назначения задаются нейтральным
 // демонстрационным справочником; для своих данных замените seed/semantic. Результат:
 //   - rows: построчная сверка (статус, дельта площади, результат проверки);
@@ -282,8 +282,7 @@ function buildBimGroups(revitRooms) {
   for (const room of revitRooms || []) {
     if (!room) continue;
     index += 1;
-    const ksl = numberOrNull(room.kslvlnum);
-    const floor = ksl !== null ? ksl : floorFromLevel(room.level);
+    const floor = numberOrNull(room.floor) ?? floorFromLevel(room.level || room.floor);
     const mappedBuilding = buildingForCompare(room.building, floor);
     const key = matchKey(mappedBuilding, floor, room.number, 'BIM', index);
     let group = groups.get(key);
@@ -300,6 +299,7 @@ function buildBimGroups(revitRooms) {
         areas: [],
         elementIds: [],
         tanglGuids: [],
+        elements: [],
         categories: [],
         sourceFiles: [],
       };
@@ -314,6 +314,10 @@ function buildBimGroups(revitRooms) {
     group.areas.push(room.area);
     group.elementIds.push(room.elementId);
     group.tanglGuids.push(room.tanglGuid);
+    group.elements.push({
+      modelVersionId: room.versionId, setId: room.setId, elNum: room.elNum,
+      guid: room.guid, building: room.building, floor: room.floor,
+    });
     group.categories.push(room.category);
     group.sourceFiles.push(room.sourceFile);
   }
@@ -458,6 +462,7 @@ export function buildRoomComparison({ products = [], revitRooms = [] } = {}) {
       _buildingRank: buildingRank(buildingKey),
       tanglGuidList: bimGroup ? bimGroup.tanglGuidList : [],
       elementIdList: bimGroup ? bimGroup.elementIdList : [],
+      elements: bimGroup ? bimGroup.elements : [],
     };
   };
 

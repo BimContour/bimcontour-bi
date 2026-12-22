@@ -3,15 +3,12 @@
  * Лист «Двери»: поэтажный расчёт дверей.
  * Слева — дерево building → group → floor → dimensions → article (кол-во, шт),
  * справа — SVG-план выбранного корпуса/этажа (цвета помещений и типов дверей)
- * и 3D-вьюер. Клик по строке дерева подсвечивает элементы в 3D через
- * /pages/doors/elements; клик по элементу плана выделяет его на плане.
+ * и 3D-вьюер. Выбор элемента или строки синхронизирован между тремя панелями.
  */
 import { computed, ref, watch } from 'vue'
 
 import {
-  clearSelectionIfRowGone,
   useDetailPage,
-  useDetailRowFocus,
   usePlanSelection,
 } from '@/pages/sheets/useDetailPage'
 import { filterRowsByBuilding, resolveTotals } from '@/components/semantic/detailUtils'
@@ -19,14 +16,15 @@ import DetailTreeTable from '@/components/semantic/DetailTreeTable.vue'
 import FloorPlan from '@/components/semantic/FloorPlan.vue'
 import SheetHeader from '@/components/semantic/SheetHeader.vue'
 import {
-  planItemKey,
+  modelElementKey,
   treeFloors,
   uniqueBuildings,
 } from '@/components/semantic/planUtils'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RowsSplitPane from '@/components/common/RowsSplitPane.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
-import ViewerPanel from '@/components/general/ViewerPanel.vue'
+import LinkedSheetViewer from './LinkedSheetViewer.vue'
+import { useLinkedSelection } from './useLinkedSelection'
 
 const SPLIT_KEY = 'bimcontour:reports:split-doors'
 /** Горизонтальная граница между планом и 3D-вьюером в правой колонке. */
@@ -48,29 +46,72 @@ const {
   reportId,
   setIdsKey,
   reload,
-} = useDetailPage('doors', { onLoaded: clearSelectionIfRowGone })
+} = useDetailPage('doors')
+const selectedRowId = ref(null)
+const { keys, setLinkedSelection, clearLinkedSelection } = useLinkedSelection()
 
-const { selectedRowId, focusRow, clearFocus } = useDetailRowFocus('doors', {
-  reportId,
-  setIdsKey,
-})
-
-/* ---- план: корпус/этаж из floors ответа (CSV), иначе из дерева строк ---- */
+/* Корпуса и этажи BIM-модели. */
 const floors = computed(() => treeFloors(rows.value, Array.isArray(data.value?.floors) ? data.value.floors : []))
 const planBuildings = computed(() => uniqueBuildings(data.value?.buildings, floors.value, rows.value))
 const { planBuilding, planFloor } = usePlanSelection(floors, planBuildings)
 const pageLegend = computed(() => (Array.isArray(data.value?.legend) ? data.value.legend : []))
 
-/** Выбранный элемент плана (для подсветки на плане); таблица с планом не связана по строкам. */
-const planSelectedKey = ref('')
-watch([planBuilding, planFloor], () => {
-  planSelectedKey.value = ''
+const doorRows = computed(() => {
+  const index = new Map()
+  function visit(nodes) {
+    for (const node of nodes) {
+      for (const item of node.elements || []) {
+        const key = modelElementKey(item)
+        if (key && !index.has(key)) index.set(key, { node, item })
+      }
+      if (node.children?.length) visit(node.children)
+    }
+  }
+  visit(rows.value)
+  return index
 })
 
-function onPlanSelect(item) {
-  planSelectedKey.value = item ? planItemKey(item) : ''
+function clearFocus() {
+  selectedRowId.value = null
+  clearLinkedSelection()
 }
 
+function focusRow(row) {
+  if (selectedRowId.value === row.id) return clearFocus()
+  function elements(node) {
+    return node.elements || (node.children || []).flatMap(elements)
+  }
+  const items = elements(row)
+  selectedRowId.value = row.id
+  const scope = row.select
+  if (scope?.building && scope.building !== planBuilding.value) {
+    planBuilding.value = scope.building
+    planFloor.value = scope.floor || items[0]?.floor || ''
+  } else if (scope?.floor && scope.floor !== '—') {
+    planFloor.value = scope.floor
+  }
+  setLinkedSelection(items, row.label)
+}
+
+function onPlanSelect(item) {
+  if (!item || (keys.value.length === 1 && keys.value[0] === modelElementKey(item))) return clearFocus()
+  if (item.category === 'Дверь') onViewerSelect([item])
+}
+
+function onViewerSelect(items) {
+  if (!items.length) return clearFocus()
+  const match = items.map((item) => doorRows.value.get(modelElementKey(item))).find(Boolean)
+  selectedRowId.value = match?.node.id ?? null
+  const scope = match?.item || items[0]
+  if (scope.building && scope.floor && scope.floor !== '—') {
+    planBuilding.value = scope.building
+    planFloor.value = scope.floor
+    if (selectedBuilding.value && selectedBuilding.value !== scope.building) selectedBuilding.value = ''
+  }
+  setLinkedSelection(items, match?.node.label)
+}
+
+watch(setIdsKey, clearFocus)
 const tableError = computed(() => (data.value ? '' : error.value))
 const hasSets = computed(() => Boolean(setIdsKey.value))
 
@@ -179,7 +220,8 @@ function onBuildingSelect(value) {
                   v-model:building="planBuilding"
                   v-model:floor="planFloor"
                   :legend="pageLegend"
-                  :selected-key="planSelectedKey"
+                  :selected-keys="keys"
+                  :selectable-categories="['Дверь']"
                   title="План дверей"
                   @select="onPlanSelect"
                 />
@@ -187,7 +229,7 @@ function onBuildingSelect(value) {
             </template>
             <template #second>
               <section class="pbi-card doors-page__viewer sheet-viewer">
-                <ViewerPanel :building="selectedBuilding" />
+                <LinkedSheetViewer :building="selectedBuilding" @select="onViewerSelect" />
               </section>
             </template>
           </RowsSplitPane>

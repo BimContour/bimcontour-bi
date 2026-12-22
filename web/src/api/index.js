@@ -67,8 +67,6 @@ export const api = {
   reportCreate: (payload) => call('reportCreate', [payload]),
   reportUpdate: (reportId, payload) => call('reportUpdate', [reportId, payload]),
   reportDataSources: (reportId) => call('reportDataSources', [reportId]),
-  reportUploadRevitCsv: (reportId, name, file) => call('reportUploadRevitCsv', [reportId, name, file]),
-  reportDeleteRevitCsv: (reportId, name) => call('reportDeleteRevitCsv', [reportId, name]),
   reportUploadProductExplication: (reportId, name, file) =>
     call('reportUploadProductExplication', [reportId, name, file]),
   reportDeleteProductExplication: (reportId) =>

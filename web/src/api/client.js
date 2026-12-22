@@ -311,17 +311,6 @@ export const api = {
     }),
   reportDataSources: (reportId) =>
     request(`/reports/${encodeURIComponent(reportId)}/data-sources`, { timeout: 60000 }),
-  reportUploadRevitCsv: (reportId, name, file) =>
-    requestBinary(
-      `/reports/${encodeURIComponent(reportId)}/data-sources/revit-csv` + qs({ name }),
-      { method: 'POST', body: file, timeout: 180000 },
-    ),
-  reportDeleteRevitCsv: (reportId, name = '') =>
-    request(
-      `/reports/${encodeURIComponent(reportId)}/data-sources/revit-csv` +
-        qs({ name: name || undefined }),
-      { method: 'DELETE', timeout: 60000 },
-    ),
   reportUploadProductExplication: (reportId, name, file) =>
     requestBinary(
       `/reports/${encodeURIComponent(reportId)}/data-sources/product-explication` + qs({ name }),
