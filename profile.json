@@ -1,0 +1,16 @@
+{
+  "source": "bimcontour",
+  "files": {
+    "components/general/MatrixTable.vue": "6866e4b145ce90c2052c5382f448b3f8c2ea2ff6",
+    "components/layout/AppHeader.vue": "0d619d36eb05061d3d8ca1fe5bcc757b2d06dc0e",
+    "components/semantic/DetailTreeTable.vue": "7d5d9361e2fc8578d7d63fbf3062a393801c03df",
+    "components/semantic/SheetHeader.vue": "807dd91370daf9a095216e2a4195ac9db175160c",
+    "pages/GeneralPage.vue": "568b24524a30ffe60f5c993c969cbd3ddf528702",
+    "pages/PositionsPage.vue": "a13efb375f7cb9827dd0662885a713db791c822f",
+    "pages/ReportSettingsPage.vue": "77c87a213a050e50fcb989c83d8291f0f2f63758",
+    "pages/ReportWorkspace.vue": "cd09aa15ef5921d51a9ac5777b6a3d92785f34c1",
+    "pages/ReportsPage.vue": "64aa230cec64a4e503a7bafae4d6c6860c80cb30",
+    "styles/base.css": "871ef8256041c170d7a9a127011bd508990f3771",
+    "styles/theme.css": "c7ad7b3cb2711d56a827abf8041b74736ca5cd82"
+  }
+}
