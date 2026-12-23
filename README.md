@@ -1,118 +1,104 @@
 # BimContour BI
 
-Открытый локальный BIM-сервис: загружает данные моделей из **Tangl Cloud** и **BimContour Storage**
-в SQLite, считает объёмы по позициям отчёта и показывает их в матрице с двусторонней связью с
-3D-вьюером. BimContour — второй, полностью открытый источник данных: модель выгружается из Revit
-плагином BimContour Exporter в локальное хранилище BimContour Storage.
-Проект развивает команда [BimContour](https://bimcontour.ru); исходная закрытая история и данные
-реальных объектов в публичную версию не переносились.
+BimContour BI is an open-source local BIM reporting service. It loads model data from **Tangl Cloud**
+and **BimContour Storage** into SQLite, calculates quantities by report item, and displays them in a
+matrix with two-way selection in a 3D viewer. BimContour Exporter sends Revit models to a local
+BimContour Storage service.
 
-[Сайт проекта](https://bimcontour.github.io/bimcontour-bi/) · [Архитектура](docs/ARCHITECTURE.md) ·
-[API](docs/API.md) · [Данные и демо-сид](docs/DATA.md) · [Участие](CONTRIBUTING.md) ·
-[Безопасность](SECURITY.md)
+[Project site](https://bimcontour.github.io/bimcontour-bi/) · [Architecture](docs/ARCHITECTURE.md) ·
+[API](docs/API.md) · [Data and demo fixtures](docs/DATA.md) · [Contributing](CONTRIBUTING.md) ·
+[Security](SECURITY.md)
 
-> **Публичная версия поставляется только с нейтральными синтетическими демо-данными.** Токены,
-> идентификаторы компаний и моделей, внутренние адреса, проектные скриншоты, спецификации и правила
-> из продакшн-контура в репозиторий не входят.
+The public release ships with synthetic demo data. The original private history, real project data,
+tokens, company and model identifiers, internal URLs, and project screenshots and specifications
+are excluded.
 
-## Возможности
+## Features
 
-- **Реестр отчётов** — независимые отчёты с собственными позициями, моделями, настройками, снимком
-  данных и историей версий; типы отчётов «Бюджетный», «Коллизии», «АИ».
-- **Матрица объёмов** — иерархия «Группа → статья 1С → статья табула → статья BIM», фильтры и
-  сортировка в таблице, ручные корректировки «Довнос», статусы заполнения и список элементов статьи.
-- **Конструктор позиций** — условия отбора по полям Tangl (И/ИЛИ/НЕ), формулы количества, поля
-  колонок, предпросмотр, импорт/экспорт семантической модели в JSON и XLSX.
-- **Детальные листы** — «Общее», «Монолит», «Фасад», «Двери», «Помещения», «Сопоставление
-  помещений» и «ТЭП». Планы и таблицы строятся по данным подключённых BIM-моделей.
-  Выделение на плане, в таблице и в 3D-вьюере синхронизируется на листах «Двери», «Помещения»
-  и «Сопоставление помещений». Экспликацию продукта для сопоставления можно загрузить в Excel.
-- **Tangl Viewer** — несколько моделей в одной сцене, выделение области, изоляция, сечения,
-  настройки графики и свойства элемента; выбор синхронизируется с таблицами и наоборот.
-- **BimContour — второй источник данных** — переключатель источника в шапке; каталог моделей и
-  версий, конструктор полей и синхронизация читают данные из отдельного сервиса
-  [BimContour Storage](https://github.com/BimContour/bimcontour-storage). В режиме источника BimContour
-  для моделей BimContour работает **BimContour Viewer** ([отдельный открытый репозиторий](https://github.com/BimContour/bimcontour-viewer)):
-  меши или габаритные боксы из выгрузки, выделение элемента синхронизировано с матрицей и
-  «Элементами статьи». Отчёт хранит отдельные списки подключённых моделей для Tangl и BimContour.
-  Таблицы и 3D-сцена используют модели активного источника. В настройках отчёта можно скачать
-  рассчитанные таблицы всех листов в Excel.
-- **Просмотр модели из каталога** — на странице «Модели» у модели BimContour есть кнопка
-  **«Открыть»** (и «Открыть 3D» у каждой версии): `#/models/:modelId/:versionId` открывает
-  BimContour Viewer без добавления модели в отчёт. Справа — **свойства выделенного элемента**
-  (экземпляр, тип, материалы, границы) с поиском; тот же блок свойств добавлен в 3D-панель отчёта.
-- **Локальное хранение** — SQLite, дочётные снимки и версии, кэш клиента в браузере. Сервис не
-  содержит телеметрии и работает на `http://localhost:8790`.
+- **Report catalog** with independent report items, models, settings, snapshots, and version history.
+  Report types include Budget, Clashes, and Interior Design.
+- **Quantity matrix** with a four-level hierarchy (Group → 1C item → Tabula item → BIM item),
+  filters, sorting, manual adjustments, completion status, and a list of model elements per item.
+- **Report item builder** with AND/OR/NOT conditions on model fields, quantity formulas, column
+  selection, previews, and semantic model import and export in JSON and XLSX.
+- **Detail sheets** for Summary, Cast-in-Place Concrete, Facades, Doors, Rooms, Room Matching, and
+  Technical and Economic Indicators. Doors, Rooms, and Room Matching synchronize selection across
+  floor plans, tables, and the 3D viewer. Upload a product schedule from Excel for room matching.
+- **Tangl Viewer** with multiple models, area selection, isolation, clipping, display controls,
+  and element properties. Selection works in both directions between the viewer and the tables.
+- **BimContour source** with model and version catalogs, field selection, synchronization, and
+  [BimContour Viewer](https://github.com/BimContour/bimcontour-viewer) for meshes and bounding boxes.
+  Reports keep separate model lists for Tangl and BimContour. Tables and 3D use the active source.
+  Download calculated tables for all sheets from the report settings in Excel format.
+- **Catalog preview** opens a BimContour model without adding it to a report. On the Models page,
+  use **Open** or **Open 3D** on a version to navigate to `#/models/:modelId/:versionId`. Search
+  selected element properties by instance, type, materials, or bounds in either the catalog or report viewer.
+- **Local persistence** for SQLite data, report snapshots and versions, and browser caching. The
+  service runs at `http://localhost:8790` and sends no telemetry.
 
-## Быстрый старт
+## Quick start
 
-Нужны **Node.js 22+** и желательно **Git для Windows** с `make`; без `make` доступны обычные
-npm-скрипты. Visual Studio не требуется — `better-sqlite3` ставится из готового бинарника.
+Use Node.js 22 or newer and GNU Make. The npm scripts also work without Make.
+`better-sqlite3` provides prebuilt binaries for common platforms.
 
 ```powershell
-make setup      # зависимости + сборка фронта + проверки + тесты
-make start      # сервер в фоне на http://localhost:8790
-make open       # открыть в браузере
+make setup      # Install dependencies, build the frontend, run checks and tests
+make start      # Start the server in the background on http://localhost:8790
+make open       # Open the application in a browser
 ```
 
-`make restart-stack` перезапускает локальный BimContour Storage и затем BI. Команда
-использует соседний репозиторий `../bimcontour-storage` или путь из `BIMCONTOUR_STORAGE_DIR`.
+`make restart-stack` restarts BimContour Storage and then BI. It uses `../bimcontour-storage`
+or the path in `BIMCONTOUR_STORAGE_DIR`.
 
-Без API интерфейс автоматически показывает встроенный нейтральный демо-набор. Для работы с Tangl
-нужен токен из Revit-плагина Tangl (`%APPDATA%\Tangl\Revit\TanglExportRevit.cfg` или `TANGL_CFG_PATH`);
-токен в репозитории не хранится.
+When the API is unavailable, the interface opens the built-in synthetic demo. To use Tangl,
+supply a token issued by the Tangl Revit plugin in `%APPDATA%\Tangl\Revit\TanglExportRevit.cfg`
+or through the path in `TANGL_CFG_PATH`. Keep the token out of Git.
 
-### Второй источник — BimContour
+### BimContour data source
 
-Три отдельных открытых репозитория экосистемы:
-
-| Компонент | Репозиторий | Роль |
+| Component | Repository | Role |
 |---|---|---|
-| Выгрузка из Revit | [bimcontour-exporter](https://github.com/BimContour/bimcontour-exporter) | Самостоятельный плагин Revit 2022–2027: элементы, параметры, материалы, геометрия |
-| Хранилище и API | [bimcontour-storage](https://github.com/BimContour/bimcontour-storage) | Локальный сервис на `http://127.0.0.1:8788`: приём выгрузок, версии, каталог, строки, геометрия |
-| 3D-просмотр | [bimcontour-viewer](https://github.com/BimContour/bimcontour-viewer) | Vue 3 + Three.js: меши/боксы, выделение по ElNum; встроен в BI для моделей BimContour |
+| Revit export | [bimcontour-exporter](https://github.com/BimContour/bimcontour-exporter) | Exports elements, parameters, materials, and geometry from Revit |
+| Storage and API | [bimcontour-storage](https://github.com/BimContour/bimcontour-storage) | Accepts exports and serves versions, catalog entries, rows, and geometry on `http://127.0.0.1:8788` |
+| 3D preview | [bimcontour-viewer](https://github.com/BimContour/bimcontour-viewer) | Displays meshes or bounding boxes and selects elements by `ElNum` |
 
-Порядок запуска:
+1. In BimContour Storage, run `npm install` and `npm start`. The default port is 8788.
+   Set `BIMCONTOUR_STORAGE_URL` in BI if the Storage URL differs.
+2. Install BimContour Exporter in Revit. Open a model and export it from the BimContour ribbon.
+3. Switch the BI source to **BimContour**, refresh the data, and open Models. Synchronize the model,
+   then add it to a report. The 3D view opens in BimContour Viewer.
 
-1. Запустите BimContour Storage: `npm install` и `npm start` в репозитории `bimcontour-storage`
-   (по умолчанию порт `8788`). Адрес BI задаёт переменной `BIMCONTOUR_STORAGE_URL`.
-2. Установите BimContour Exporter в Revit, откройте модель и выгрузите её кнопкой на вкладке
-   **BimContour BI**.
-3. В шапке BI переключите источник на **BimContour** → «Обновить данные» → модель появится в
-   «Моделях». Нажмите «Синхр.», затем добавьте модель в отчёт. 3D откроется в BimContour Viewer.
-
-Без запущенного хранилища источник BimContour показан недоступным, а Tangl Cloud и демо-режим
-продолжают работать как раньше. Токен Tangl для BimContour не нужен.
+BI marks BimContour unavailable when Storage is stopped. Tangl Cloud and the demo can still be used.
+The BimContour source works without a Tangl token.
 
 ```powershell
 make status
-make sync MODELS="Ваша_модель_1 Ваша_модель_2"
+make sync MODELS="Example_Model_A Example_Model_B"
 ```
 
-## Команды
+## Commands
 
-| Команда | Назначение |
+| Command | Purpose |
 |---|---|
-| `npm run dev` / `make dev` | Сервер в переднем плане на порту 8790 |
-| `npm run build` / `make build` | Сборка Vue-клиента в `web/dist` |
-| `npm test` / `make test` | Юнит- и API-тесты на демо-данных (Node.js test runner) |
-| `npm run check` / `make check` | Проверка окружения, файлов, JSON и синтаксиса |
-| `make start` / `stop` / `status` | Фоновый сервер, остановка и статус |
-| `make sync MODELS="…"` | Синхронизация выбранных моделей Tangl |
-| `make clean` / `clean-data CONFIRM=1` | Артефакты сборки / локальная БД и загруженные файлы |
+| `npm run dev` / `make dev` | Run the server in the foreground on port 8790 |
+| `npm run build` / `make build` | Build the Vue client into `web/dist` |
+| `npm test` / `make test` | Run unit and API tests with synthetic data |
+| `npm run check` / `make check` | Check the environment, files, JSON, and syntax |
+| `make start` / `make stop` / `make status` | Manage the background server |
+| `make sync MODELS="..."` | Synchronize selected Tangl models |
+| `make clean` / `make clean-data CONFIRM=1` | Remove build output or delete the local database and uploads, respectively |
 
-## Конфигурация
+## Configuration
 
-`PORT`, `HOST`, `BIMCONTOUR_DATA_DIR`, `BIMCONTOUR_STORAGE_URL`, `TANGL_CFG_PATH`, `BIMCONTOUR_TANGL_COMPANY_ID`,
-`BIMCONTOUR_BI_DOVNOS_URL`, `BIMCONTOUR_BI_PRODUCT_EXPLICATION`.
-Значения по умолчанию безопасны для локального запуска; данные пишутся в `data/` (каталог в
-`.gitignore`). В публичной сборке внешний DWH-адаптер отключён; используются Tangl Cloud и BimContour Storage.
-Хранилище BimContour работает отдельным процессом и имеет собственную БД — в `data/` BI попадают
-только материализованные снимки `sync_sets` для отчётов.
+`PORT`, `HOST`, `BIMCONTOUR_DATA_DIR`, `BIMCONTOUR_STORAGE_URL`, `TANGL_CFG_PATH`,
+`BIMCONTOUR_TANGL_COMPANY_ID`, `BIMCONTOUR_BI_DOVNOS_URL`, and `BIMCONTOUR_BI_PRODUCT_EXPLICATION`
+can override the local defaults. Git excludes the default `data/` directory. The public build
+uses Tangl Cloud and BimContour Storage. Storage has its own database and process. BI keeps
+materialized `sync_sets` for reports in its own data directory.
 
-## Стек и лицензия
+## Stack and license
 
 Node.js 24 · Fastify 5 · better-sqlite3 · Vue 3 · Vite 7 · Tangl Viewer · BimContour Viewer · Three.js.
-Код распространяется по лицензии [MIT](LICENSE). Участие регулируется
-[Кодексом поведения](CODE_OF_CONDUCT.md); уязвимости принимаются через приватный канал из
-[SECURITY.md](SECURITY.md).
+
+The code uses the [MIT license](LICENSE). See the [Code of Conduct](CODE_OF_CONDUCT.md) and
+[Security Policy](SECURITY.md) for community participation and private disclosure.

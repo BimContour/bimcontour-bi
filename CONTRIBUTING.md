@@ -9,8 +9,8 @@ issues and pull requests.
 - Read [SECURITY.md](SECURITY.md) before reporting a vulnerability. Do not disclose security issues
   in public issues or pull requests.
 - Search existing issues before opening a new one.
-- Write issues, pull requests, commit messages, and repository documentation in English or Russian;
-  the application UI is primarily Russian.
+- Write repository documentation and commit messages in English. Preserve literal labels from the
+  application when needed to identify a control or field.
 
 ## Development environment
 

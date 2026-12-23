@@ -1,121 +1,107 @@
-# Архитектура BimContour BI
+# BimContour BI architecture
 
-## Назначение
+BimContour BI is a local service for calculating BIM quantities and costs. It reads models from
+Tangl Cloud or BimContour Storage, materializes snapshots in SQLite, and serves reports in the
+browser. Client and server run on the same machine and BI sends no telemetry.
 
-BimContour BI — локальный веб-сервис для расчёта объёмов и стоимости по BIM-моделям. Он читает
-данные моделей из двух источников — **Tangl Cloud** и **BimContour Storage** — сохраняет их снимки
-в SQLite и показывает отчёты в браузере. Сервер и клиент работают на одной машине; наружу сервис
-не публикует API и не отправляет телеметрию.
+## Components
 
-## Компоненты
-
-| Компонент | Где находится | Ответственность |
+| Component | Location | Responsibility |
 |---|---|---|
-| HTTP API и синхронизация | `server/src/` | Fastify, загрузка Tangl, нормализация, SQLite, отчёты, экспорт |
-| Адаптер BimContour | `server/src/sources/bimcontour.mjs` | HTTP-клиент к отдельному BimContour Storage: каталог, поля, строки, прокси геометрии. BI не принимает и не хранит исходные выгрузки плагина |
-| Ядро расчётов | `server/src/domain/` | Дерево условий, формулы, классификация, статусы заполнения |
-| Детальные листы | `server/src/semantic/`, `server/src/semantic-pages.mjs` | Монолит, фасад, двери, помещения, сверка с экспликацией |
-| Демо-сид | `server/seed/` | Нейтральные позиции, метаданные полей и справочники для локального запуска |
-| Веб-клиент | `web/` | Vue 3 + Vite: реестр отчётов, конструктор позиций, матрица, 3D-вьюер |
-| CLI | `tools/cli/` | Установка, запуск/остановка, проверка, синхронизация, статус токена |
-| Статический сайт | `site/` | GitHub Pages: описание проекта и быстрый старт |
-| Тесты | `tests/` | Node.js test runner: доменные функции, API и нейтральный сценарий отчёта |
+| HTTP API and synchronization | `server/src/` | Fastify routes, Tangl data requests, normalization, SQLite, reporting, and export |
+| BimContour adapter | `server/src/sources/bimcontour.mjs` | Storage client for the catalog, fields, rows, and viewer geometry |
+| Calculation domain | `server/src/domain/` | Condition trees, formulas, classification, and completion status |
+| Detail sheets | `server/src/semantic/` and `server/src/semantic-pages.mjs` | Concrete, facades, doors, rooms, and schedule matching |
+| Demo fixtures | `server/seed/` | Synthetic report items, fields, and reference tables |
+| Web client | `web/` | Vue and Vite report catalog, item builder, matrix, and 3D viewer |
+| CLI | `tools/cli/` | Installation, server control, checks, synchronization, and token status |
+| Static site | `site/` | GitHub Pages project overview and quick start |
+| Tests | `tests/` | Node.js domain, API, and synthetic report scenarios |
 
-### Экосистема BimContour: три отдельных открытых репозитория
+### Related BimContour services
 
-| Компонент | Репозиторий | Ответственность |
+| Component | Repository | Responsibility |
 |---|---|---|
-| Выгрузка из Revit | [bimcontour-exporter](https://github.com/BimContour/bimcontour-exporter) | Самостоятельный add-in Revit 2022–2027: читает элементы, параметры, материалы и геометрию, отправляет порциями в Storage API |
-| Хранилище и API | [bimcontour-storage](https://github.com/BimContour/bimcontour-storage) | Fastify + SQLite на `:8788`: сессии выгрузок, неизменяемые версии, строки, каталог, геометрия viewer |
-| 3D-просмотр | [bimcontour-viewer](https://github.com/BimContour/bimcontour-viewer) | Vue 3 + Three.js: меши/габаритные боксы, выбор и подсветка по ElNum; исходники встроены в `web/src/components/bimcontour-viewer/` |
+| Revit export | [bimcontour-exporter](https://github.com/BimContour/bimcontour-exporter) | Reads Revit elements, parameters, materials, and geometry and uploads them in batches |
+| Storage and API | [bimcontour-storage](https://github.com/BimContour/bimcontour-storage) | Fastify and SQLite service on port 8788 for export sessions, immutable versions, rows, and geometry |
+| 3D preview | [bimcontour-viewer](https://github.com/BimContour/bimcontour-viewer) | Vue and Three.js viewer for meshes and bounds with ElNum selection. BI includes a copy in `web/src/components/bimcontour-viewer/`. |
 
-BI не дублирует хранилище: модели, версии и геометрия BimContour живут в сервисе Storage. При
-синхронизации BI материализует строки версии в собственный снимок `sync_sets`/`elements` — так же,
-как это делается для Tangl, поэтому все расчёты и версии отчётов работают одинаково для обоих
-источников.
+Storage owns the full BimContour model catalog, versions, and geometry. BI materializes only the
+rows needed for a report into its own `sync_sets` and `elements` snapshot.
 
-## Поток данных
+## Data flow
 
-1. `tools/cli/sync.mjs` или интерфейс запускает `POST /api/sync` для выбранных пользователем моделей.
-   Сервер читает токен Tangl из конфигурации Revit-плагина и загружает метаданные версии.
-2. `server/src/sync.mjs` запрашивает поля батчами (по 20 свойств), проверяет ответы на маркеры
-   незавершённых данных (`PENDING`), сохраняет элементы и создаёт неизменяемый набор `sync_sets`.
-3. Каждый отчёт хранит собственные позиции (`report_positions`), проекцию типов (`report_types`),
-   снимок наборов (`report_sets`) и результаты сопоставления (`report_matches`). Поэтому изменение
-   модели или позиций не переписывает уже сохранённые снимки и версии отчёта.
-4. При пересчёте условия позиций вычисляются по полям элемента, формула даёт меру (объём, площадь,
-   количество и т. д.). Совпадения агрегируются по иерархии из `path`/`levels`.
-5. Клиент получает готовые срезы через REST API, кэширует их в IndexedDB/localStorage и связывает
-   выбранную строку с элементами 3D-сцены Tangl Viewer.
+1. `tools/cli/sync.mjs` or the web client submits `POST /api/sync` for selected models. For Tangl,
+   the server loads the Revit plugin token at runtime and requests version metadata.
+2. `server/src/sync.mjs` requests fields in batches of 20, handles pending results marked `PENDING`,
+   persists elements, and creates an immutable `sync_sets` record.
+3. Each report stores items in `report_positions`, a type projection in `report_types`, dataset
+   snapshots in `report_sets`, and classification results in `report_matches`. A later model or
+   item edit leaves previous snapshots and saved report versions intact.
+4. Recalculation evaluates report item conditions on element fields, computes quantities with
+   formulas, and aggregates matches by the `path` and `levels` hierarchy.
+5. The client fetches prepared data through REST, caches it in IndexedDB or localStorage, and
+   links selected report rows to 3D elements.
 
-### Второй источник: BimContour
+### BimContour source
 
-1. Пользователь нажимает кнопку BimContour Exporter в Revit. Плагин открывает сессию
-   `POST /api/exports` в BimContour Storage, загружает строки (`PUT …/chunks/:index`), при
-   необходимости геометрию (`PUT …/geometry`) и публикует версию (`POST …/complete`). Черновик
-   не виден в каталоге до публикации. Повторная выгрузка того же проекта (ProjectGuid) добавляет
-   новую версию модели.
-2. В BI переключатель «BimContour» (`PUT /api/sources/active`) меняет активный источник. Для
-   `bimcontour` `/api/models`, `/api/models/:id/versions` и `/api/columns` читают REST API Storage;
-   доступность источника проверяется по `/api/summary`.
-3. `POST /api/sync` с `source:"bimcontour"` выполняет тот же конвейер полей, что и для Tangl, но
-   вместо `getTable` вызывает `POST /api/versions/:id/table` хранилища. Строки получают
-   `source:"bimcontour"` в `sync_sets`; дальше отчёт, позиции, совпадения и экспорт работают без
-   различий между источниками. В `data/raw` строки BimContour не копируются.
-4. На листе «Общее» вид 3D-вьюера следует активному источнику: при `tangl` показывается **Tangl
-   Viewer**. В режиме источника `bimcontour` для отчёта только с моделями BimContour показывается
-   **BimContour Viewer** (компонент из отдельного репозитория, встроенный в веб-клиент). BI
-   проксирует геометрию через `GET /api/viewer/bimcontour/geometry`, чтобы браузер обращался только
-   к `:8790`. Выделение матрицы/«Элементов статьи» подсвечивается в сцене, клик в 3D возвращается в
-   матрицу по ElNum. В снимке отчёта наборы разделены по источнику. Таблицы, планы, 3D-сцена
-   и выгрузка данных в Excel используют наборы активного источника.
+1. The Revit add-in opens `POST /api/exports` in Storage, uploads row chunks and optional geometry,
+   and publishes the version with `POST /api/exports/:id/complete`. The catalog exposes it after
+   completion. Later exports of the same Revit ProjectGuid add new versions.
+2. `PUT /api/sources/active` selects `bimcontour`. BI then reads models, versions, and columns from
+   Storage and checks `/api/summary` for availability.
+3. `POST /api/sync` uses Storage's `POST /api/versions/:id/table` in place of Tangl's `getTable`.
+   BI records `source:"bimcontour"` on the dataset. Report calculations and export then use
+   the same pipeline as Tangl. BI keeps no raw BimContour response in `data/raw`.
+4. With Tangl active, the Summary sheet uses Tangl Viewer. With BimContour active and a report
+   containing BimContour models, BI embeds BimContour Viewer and proxies pages through
+   `GET /api/viewer/bimcontour/geometry`. The browser only connects to BI on port 8790.
+   The matrix, item element lists, and scene exchange selection using ElNum. Tables, plans,
+   3D, and Excel export read the report's datasets for the active source.
 
-## Позиции и формулы
+## Report items and formulas
 
-Позиция — строка матрицы отчёта. Она содержит:
+A matrix row has a report item with:
 
-- `code`, `name`, `group`, `sheet`, `path`, `levels`, `sort` — место в иерархии и на листе;
-- `conditions` — дерево `and`/`or`/`not` с листьями `{ field, operator, value }`;
-- `formula` — выражение в Excel-подобном синтаксисе; поля задаются как `[Pars.Объем]`;
-- `fields` — дополнительные колонки, которые нужно показать в списке элементов статьи;
-- `measure`, `unit`, `enabled` — измерение, единица и активность.
+- `code`, `name`, `group`, `sheet`, `path`, `levels`, and `sort` for placement and ordering.
+- `conditions` as an `and`, `or`, or `not` tree with `{ field, operator, value }` leaves.
+- `formula` in Excel-like syntax. Use square brackets around fields, as in `[Pars.Объем]`.
+- `fields` for additional columns in the item element list.
+- `measure`, `unit`, and `enabled` for measurement, units, and whether the item participates.
 
-Позиция с пустым деревом условий не срабатывает. Для листа «ТЭП» позиции описывают ручные метрики:
-их значения вносятся через «Довнос» и не требуют данных модели. Демо-сид содержит несколько
-синтетических позиций для общего листа и листа «ТЭП»; свой справочник подключается заменой файлов в
-`server/seed/` (см. [DATA.md](DATA.md)).
+An empty condition tree produces no automatic match. Manual technical and economic indicators
+can be entered as adjustments without a model. Edit the fixtures under `server/seed/` to use
+a different default catalog. See [Data and demo fixtures](DATA.md).
 
-## Детальные листы
+## Detail sheets
 
-Серверные модули в `server/src/semantic/` реализуют расчёты по семантической модели:
+Server modules under `server/src/semantic/` implement the semantic model calculations.
 
-- **Монолит** — объёмы и расход арматуры по этажам/корпусам согласно ставкам из справочника;
-- **Фасад** — трёхуровневая классификация, основные показатели и раскладка утепления;
-- **Двери** — поэтажные данные, габариты, легенда цветов;
-- **Помещения, двери и план** — атрибуты и геометрия BIM-модели. План, таблица и 3D-вьюер связывают выбор по версии модели и номеру элемента. Для сопоставления используется экспликация продукта из Excel;
-- **Сопоставление помещений** — сверка экспликации продукта с помещениями Revit по ключу
-  «корпус | этаж | номер», сводка по назначениям и расхождениям.
+- **Cast-in-Place Concrete** calculates volumes and reinforcement consumption by building and floor
+  using configured rates.
+- **Facades** uses a three-level classification and includes key metrics and insulation layout.
+- **Doors** reports floor-level data, sizes, and the color legend.
+- **Rooms, Doors, and Plans** use BIM attributes and geometry and synchronize plan, table, and 3D
+  selection by model version and element number.
+- **Room Matching** compares an Excel product schedule with Revit rooms by building, floor, and room
+  number, then groups matches and discrepancies by purpose.
 
-Справочники цветов, ставок, корпусов и сопоставлений лежат в `server/seed/semantic/`. В публичной
-версии это минимальные нейтральные примеры; отраслевые правила и исходные файлы заказчиков не
-поставляются.
+The sample rates, colors, building order, and mappings under `server/seed/semantic/` are synthetic.
 
-## Хранение и изоляция
+## Storage and isolation
 
-- Каталог данных по умолчанию — `data/`, переопределяется `BIMCONTOUR_DATA_DIR`.
-- SQLite `data/bimcontour-bi.sqlite` — только данные BI: наборы-снимки, отчёты, позиции; сырые
-  ответы Tangl — `data/raw`; загруженные файлы отчёта —
-  `data/reports/<id>/`; настройки и логи — там же. Каталог `data/` исключён из Git.
-- Исходные выгрузки BimContour, версии и геометрия хранятся отдельным процессом в его каталоге
-  (`BIMCONTOUR_STORAGE_DATA_DIR`, по умолчанию `data/` репозитория `bimcontour-storage`).
-- Токен Tangl читается только во время работы из `%APPDATA%\Tangl\Revit\TanglExportRevit.cfg` или
-  `TANGL_CFG_PATH`. В API статуса возвращается информация о токене без самой строки токена.
-- Публичная сборка не содержит корпоративных адресов, UUID компаний, имён моделей и файлов из
-  продакшн-контура. Внешний DWH-адаптер выключен.
+- `BIMCONTOUR_DATA_DIR` overrides the default `data/` directory.
+- `data/bimcontour-bi.sqlite` holds BI snapshots, reports, and items. Raw Tangl responses go into
+  `data/raw` and report uploads go into `data/reports/<id>/`. Git excludes the data directory.
+- The separate Storage process keeps original BimContour exports, versions, and geometry in
+  `BIMCONTOUR_STORAGE_DATA_DIR`, defaulting to its own `data/`.
+- The Tangl token is read from `%APPDATA%\Tangl\Revit\TanglExportRevit.cfg` or `TANGL_CFG_PATH`
+  at runtime. The status route reports token metadata without the token value.
+- The public build uses no corporate identifiers, endpoints, or model data. The external DWH adapter
+  is disabled.
 
-## Клиент
+## Web client
 
-`web/src/api/index.js` выбирает рабочий режим: при доступном `GET /api/health` запросы идут на
-Fastify, иначе включается `web/src/api/mock.js`. Мок использует тот же контракт ответов и
-синтетические данные; он предназначен для просмотра интерфейса без токена и без сети. Сборка
-клиента — `npm run build` (Vite, выход `web/dist`), сервер раздаёт её как статику.
+`web/src/api/index.js` uses the Fastify API when `GET /api/health` is available and otherwise
+falls back to the synthetic implementation in `web/src/api/mock.js`. Both implementations share an
+API contract. `npm run build` emits the Vite client to `web/dist` for Fastify to serve as static files.
