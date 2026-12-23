@@ -1,121 +1,112 @@
-# REST API BimContour BI
+# BimContour BI REST API
 
-Базовый URL локального сервера: `http://localhost:8790/api`. Формат — JSON UTF-8. Ошибки имеют вид
-`{ "error": { "code": "...", "message": "...", "details"?: ... } }` и HTTP-статус 4xx/5xx.
+The local base URL is `http://localhost:8790/api`. Requests and responses use UTF-8 JSON.
+Errors return a 4xx or 5xx status and `{ "error": { "code": "...", "message": "...", "details"?: ... } }`.
 
-Аутентификация между браузером и локальным сервером не требуется. Доступ к Tangl Cloud выполняется
-сервером с токеном из конфигурации Revit-плагина. Второй источник — **BimContour Storage** —
-отдельный локальный сервис (по умолчанию `http://127.0.0.1:8788`); BI обращается к нему как
-HTTP-клиент, своего хранилища выгрузок и приёма файлов у BI нет. Публичный репозиторий не содержит
-реальных токенов и идентификаторов компаний.
+The browser talks to the local BI server without authentication. The server uses a token from the
+Tangl Revit plugin to reach Tangl Cloud. BimContour Storage is a separate local HTTP service
+at `http://127.0.0.1:8788` by default. Storage handles model uploads.
 
-## Служебные методы
+## Service
 
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Проверка доступности и uptime |
-| GET | `/status` | Статус токена (без секрета), источников (`sources.bimcontour` содержит `available`, `models`, `versions`, `elements`, `geometryElements`, `uploading`, `updatedAt`), БД и синхронизированных наборов |
-| POST | `/status/refresh-token` | Перечитать конфигурацию токена и обновить статус |
-| GET | `/sources/active` | Активный источник данных и доступность `tangl` / `bimcontour` / `dwh` |
-| PUT | `/sources/active` | Переключить источник: `{"source":"tangl"}` или `{"source":"bimcontour"}`. Если хранилище BimContour не запущено — `409 bimcontour_unavailable`. DWH в публичной сборке недоступен (`409 dwh_not_available`) |
+| GET | `/health` | Availability and uptime |
+| GET | `/status` | Token status, source status, database, and synchronized sets. `sources.bimcontour` includes `available`, `models`, `versions`, `elements`, `geometryElements`, `uploading`, and `updatedAt`. |
+| POST | `/status/refresh-token` | Reload the token configuration |
+| GET | `/sources/active` | Active source and availability of `tangl`, `bimcontour`, and `dwh` |
+| PUT | `/sources/active` | Switch using `{"source":"tangl"}` or `{"source":"bimcontour"}`. Returns `409 bimcontour_unavailable` when Storage is offline and `409 dwh_not_available` for DWH in the public build. |
 
-## Модели и синхронизация
+## Models and synchronization
 
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/models` | Каталог моделей активного источника: поиск, сортировка, страницы. Для `bimcontour` `source:"bimcontour"`, у каждой версии дополнительно `geometryElements` |
-| GET | `/models/:modelId/versions` | Версии выбранной модели (id BimContour начинаются с `bc-`, версии — с `bcv-`) |
-| GET | `/columns?modelVersionId=…` | Каталог полей версии; для версии BimContour читается из хранилища |
-| POST | `/sync` | Запустить синхронизацию: `{"source":"tangl"|"bimcontour","items":[{"modelId":"…","versionId":"…"}],"options":{"force":false}}`. Без `source` берётся активный источник |
-| GET | `/sync/jobs/:jobId` | Состояние задачи синхронизации |
-| GET | `/sync/jobs/:jobId/events` | Поток событий задачи (Server-Sent Events) |
-| GET | `/sync/sets` | Сохранённые наборы данных |
-| DELETE | `/sync/sets/:setId` | Удалить набор, если он не используется отчётами |
-| GET | `/viewer/session?versionId=…` | Параметры сессии Tangl Viewer (только версии Tangl; для `bcv-…` — `409 viewer_unsupported`) |
-| GET | `/viewer/bimcontour/geometry?versionId=bcv-…&offset=0&limit=2000` | Прокси геометрии BimContour Viewer из хранилища: меши/боксы, метаданные элементов (`guid`, `elNum`, `name`, `category`, `triangles`) |
-| GET | `/viewer/bimcontour/element?versionId=bcv-…&elNum=…` (или `&guid=…`) | Прокси свойств элемента BimContour для панели свойств вьюера и предпросмотра модели из каталога |
+| GET | `/models` | Search, sort, and page through the active source catalog. BimContour results carry `source:"bimcontour"` and `geometryElements` per version. |
+| GET | `/models/:modelId/versions` | List versions. BimContour IDs start with `bc-` for models and `bcv-` for versions. |
+| GET | `/columns?modelVersionId=...` | Catalog of fields. BI retrieves BimContour fields from Storage. |
+| POST | `/sync` | Start synchronization. Send `{"source":"bimcontour","items":[{"modelId":"bc-example","versionId":"bcv-example"}],"options":{"force":false}}` or use the analogous Tangl payload. Omit `source` to use the active source. |
+| GET | `/sync/jobs/:jobId` | Sync job status |
+| GET | `/sync/jobs/:jobId/events` | Sync events streamed through Server-Sent Events |
+| GET | `/sync/sets` | Saved datasets |
+| DELETE | `/sync/sets/:setId` | Delete a dataset if reports do not reference it |
+| GET | `/viewer/session?versionId=...` | Tangl Viewer session. A BimContour version returns `409 viewer_unsupported`. |
+| GET | `/viewer/bimcontour/geometry?versionId=bcv-example&offset=0&limit=2000` | Proxy mesh or bounding-box pages, including `guid`, `elNum`, `name`, `category`, and `triangles`. |
+| GET | `/viewer/bimcontour/element?versionId=bcv-example&elNum=...` (or `&guid=...`) | Proxy properties for the viewer and catalog model preview. |
 
-Имена моделей в запросе синхронизации передаёт пользователь; в репозитории нет списка реальных
-моделей по умолчанию.
+### How BI reads BimContour Storage
 
-### Как BI читает BimContour
+1. BI reads the model and version catalog from `GET /api/models?allVersions=1` and the available
+   fields from `GET /api/versions/:id/columns` on Storage.
+2. `POST /api/sync` uses the same `sync.mjs` pipeline for BimContour. It requests selected columns
+   in batches through Storage's `POST /api/versions/:id/table`, joins the rows, and creates an
+   immutable SQLite `sync_sets` record with `source:"bimcontour"`.
+3. `GET /api/viewer/bimcontour/geometry` proxies pages of `/api/versions/:id/geometry` to the viewer.
+4. Reports, versions, the matrix, and item elements use the same BI APIs for both sources.
 
-Источник `bimcontour` — это отдельный сервис [BimContour Storage](../README.md):
+See the [Storage API](https://github.com/BimContour/bimcontour-storage/blob/main/docs/API.md)
+for Revit uploads, published versions, and geometry. If Storage is offline and BimContour is
+active, `GET /api/models` and `POST /api/sync` return `503 bimcontour_unavailable`.
 
-1. `GET /api/models?allVersions=1` — каталог и версии; `GET /api/versions/:id/columns` — поля;
-2. `POST /api/sync` с `source:"bimcontour"` запускает обычный конвейер `sync.mjs`: для каждой
-   порции запрошенных полей BI вызывает `POST /api/versions/:id/table` хранилища, склеивает строки
-   и создаёт неизменяемый набор `sync_sets` с `source:"bimcontour"` в собственном SQLite;
-3. `GET /api/viewer/bimcontour/geometry` проксирует страницы `/api/versions/:id/geometry`
-   хранилища для встроенного BimContour Viewer;
-4. отчёты, версии, матрица и «Элементы статьи» работают одинаково для обоих источников.
+## Reports
 
-Приём выгрузок Revit-плагина (`/api/exports…`), хранение версий и геометрии — контракт
-[BimContour Storage](https://github.com/BimContour/bimcontour-storage/blob/main/docs/API.md),
-а не BI. Если хранилище недоступно, `/api/models` активного источника `bimcontour` и `POST /api/sync`
-отвечают `503 bimcontour_unavailable`.
-
-## Отчёты
-
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 |---|---|---|
-| GET / POST | `/reports` | Реестр отчётов / создание отчёта |
-| GET / PUT | `/reports/:reportId` | Детали и настройки отчёта |
-| POST | `/reports/:reportId/recalculate` | Пересчитать совпадения по текущим позициям и снимку |
-| POST | `/reports/:reportId/refresh` | Обновить снимок данных моделей отчёта |
-| PUT | `/reports/:reportId/models` | Выбрать модели активного источника или источника из поля `source` |
-| GET | `/reports/:reportId/export.xlsx` | Скачать таблицы отчёта по моделям активного источника |
-| POST / PUT / DELETE | `/reports/:reportId/sheets…` | Управление листами отчёта |
-| GET / POST | `/reports/:reportId/versions` | История версий / сохранить версию вручную |
-| GET | `/reports/:reportId/versions/:versionIndex` | Детали версии |
-| POST | `/reports/:reportId/versions/:versionIndex/restore` | Восстановить версию |
+| GET / POST | `/reports` | List or create reports |
+| GET / PUT | `/reports/:reportId` | Read or change report details and settings |
+| POST | `/reports/:reportId/recalculate` | Recalculate matches using the current items and snapshot |
+| POST | `/reports/:reportId/refresh` | Refresh the report model snapshot |
+| PUT | `/reports/:reportId/models` | Choose models for the active source or the request's `source` |
+| GET | `/reports/:reportId/export.xlsx` | Download report tables for the active source's models |
+| POST / PUT / DELETE | `/reports/:reportId/sheets...` | Manage report sheets |
+| GET / POST | `/reports/:reportId/versions` | List report versions or save a version manually |
+| GET | `/reports/:reportId/versions/:versionIndex` | Get version details |
+| POST | `/reports/:reportId/versions/:versionIndex/restore` | Restore a version |
 
-## Позиции и экспорт
+## Report items and export
 
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 |---|---|---|
-| GET / PUT | `/reports/:reportId/positions` | Получить / сохранить справочник позиций |
-| POST | `/reports/:reportId/positions/seed` | Сбросить позиции из демо-сида |
-| POST | `/reports/:reportId/positions/preview` | Предпросмотр классификации по позициям |
-| DELETE | `/reports/:reportId/positions/:positionId` | Удалить позицию |
-| POST | `/reports/:reportId/positions/export` | Экспорт семантической модели (JSON/XLSX) и таблиц параметров |
+| GET / PUT | `/reports/:reportId/positions` | Read or save report items |
+| POST | `/reports/:reportId/positions/seed` | Reset items to the demo fixture |
+| POST | `/reports/:reportId/positions/preview` | Preview classification |
+| DELETE | `/reports/:reportId/positions/:positionId` | Remove one item |
+| POST | `/reports/:reportId/positions/export` | Export the semantic model (JSON/XLSX) and parameter tables |
 
-Формат экспорта семантической модели: `bimcontour-bi/report-model` версии 1.
+The semantic model format is `bimcontour-bi/report-model`, version 1.
 
-## Матрица, элементы и детальные листы
+## Matrix, elements, and detail sheets
 
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/reports/:reportId/report/general` | Матрица листа «Общее»: строки, итоги, KPI, срезы |
-| GET | `/reports/:reportId/report/elements` | Элементы выбранной статьи или среза |
-| GET | `/reports/:reportId/report/elements/ids` | Идентификаторы элементов для выделения во вьюере |
-| GET | `/reports/:reportId/report/building-elements` | Элементы выбранного корпуса |
-| GET | `/reports/:reportId/report/selection-index` | Индекс выбора для 3D-вьюера |
-| GET | `/reports/:reportId/pages/:page` | Данные детального листа (`monolith`, `facade`, `doors`, `premises`, `comparison`) |
-| GET | `/reports/:reportId/pages/:page/elements` | Элементы выбранного узла детального листа |
-| GET | `/reports/:reportId/pages/:page/plan` | Данные SVG-плана BimContour. Tangl строит срез в браузере |
-| GET | `/reports/:reportId/tangl-plan-elements` | Атрибуты элементов выбранных наборов Tangl для среза геометрии в браузере |
+| GET | `/reports/:reportId/report/general` | Summary matrix rows, totals, KPIs, and slices |
+| GET | `/reports/:reportId/report/elements` | Elements for a report item or slice |
+| GET | `/reports/:reportId/report/elements/ids` | Element identifiers for viewer selection |
+| GET | `/reports/:reportId/report/building-elements` | Elements for a selected building |
+| GET | `/reports/:reportId/report/selection-index` | Selection index for the 3D viewer |
+| GET | `/reports/:reportId/pages/:page` | Detail data for `monolith`, `facade`, `doors`, `premises`, or `comparison` |
+| GET | `/reports/:reportId/pages/:page/elements` | Elements for a selected node on a detail sheet |
+| GET | `/reports/:reportId/pages/:page/plan` | BimContour SVG floor plan data. Tangl constructs its plane cut in the browser. |
+| GET | `/reports/:reportId/tangl-plan-elements` | Element attributes for browser-side Tangl geometry cuts |
 
-## Источники отчёта и довносы
+## Report data sources and adjustments
 
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/reports/:reportId/data-sources` | Загруженная экспликация продукта |
-| POST / DELETE | `/reports/:reportId/data-sources/product-explication` | Загрузка / удаление экспликации Excel |
-| GET | `/dovnos-external/calculations` | Список расчётов внешнего сервиса (если он настроен) |
+| GET | `/reports/:reportId/data-sources` | Read the uploaded product schedule |
+| POST / DELETE | `/reports/:reportId/data-sources/product-explication` | Upload or remove the Excel schedule |
+| GET | `/dovnos-external/calculations` | List calculations from the optional adjustment service |
 
-## Переменные окружения
+## Environment variables
 
-| Переменная | Назначение |
+| Variable | Purpose |
 |---|---|
-| `PORT`, `HOST` | Адрес локального сервера (по умолчанию `127.0.0.1:8790`) |
-| `BIMCONTOUR_DATA_DIR` | Каталог SQLite, логов и загруженных файлов (по умолчанию `data/`) |
-| `BIMCONTOUR_STORAGE_URL` | Адрес BimContour Storage (по умолчанию `http://127.0.0.1:8788`); только чтение, токен не требуется |
-| `TANGL_CFG_PATH` | Путь к конфигу Revit-плагина Tangl с токеном |
-| `BIMCONTOUR_TANGL_COMPANY_ID` | Необязательный запасной ID компании, если его нет в JWT/конфиге |
-| `BIMCONTOUR_BI_DOVNOS_URL` | Адрес внешнего сервиса довносов (по умолчанию локальный `:8770`) |
-| `BIMCONTOUR_BI_PRODUCT_EXPLICATION` | Запасной путь к экспликации Excel |
-| `BIMCONTOUR_BI_URL` | Адрес API для CLI (`tools/cli/server.mjs`, `sync.mjs`) |
+| `PORT`, `HOST` | Local server address, default `127.0.0.1:8790` |
+| `BIMCONTOUR_DATA_DIR` | SQLite, logs, and uploads, default `data/` |
+| `BIMCONTOUR_STORAGE_URL` | Read-only Storage client URL, default `http://127.0.0.1:8788` |
+| `TANGL_CFG_PATH` | Revit plugin configuration containing the token |
+| `BIMCONTOUR_TANGL_COMPANY_ID` | Optional fallback company ID when the JWT or config omits it |
+| `BIMCONTOUR_BI_DOVNOS_URL` | External adjustment service address, default local port 8770 |
+| `BIMCONTOUR_BI_PRODUCT_EXPLICATION` | Fallback path to the Excel product schedule |
+| `BIMCONTOUR_BI_URL` | CLI API URL for `tools/cli/server.mjs` and `sync.mjs` |
 
-Полную схему запросов и ответов удобнее смотреть в обработчиках `server/src/routes.mjs` и в
-клиентском API `web/src/api/index.js`.
+The route implementations and client schema are in `server/src/routes.mjs` and `web/src/api/index.js`.

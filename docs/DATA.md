@@ -1,69 +1,54 @@
-# Данные, демо-сид и приватность
+# Data, demo fixtures, and privacy
 
-## Что поставляется в публичной версии
+## Public release
 
-В репозитории нет продакшн-данных: баз SQLite с реальными моделями, отчётов, снимков, экспликаций,
-скриншотов рабочих отчётов, внутренних путей, корпоративных UUID, токенов и списков моделей.
-Вся история публичного репозитория начинается с очищенного снимка; закрытая история исходного
-репозитория не переносилась.
+The public release contains no production databases, real model exports, reports, snapshots, room
+schedules, project screenshots, internal paths, company UUIDs, tokens, or real model lists.
 
-Для локального запуска включены **синтетические демонстрационные данные**:
+Use the included synthetic data for local development and the demo.
 
-- `server/seed/positions.seed.json` — шесть условных позиций листа «Общее» с пометкой «(демо)»;
-- `server/seed/positions-tep.seed.json` — четыре условные метрики листа «ТЭП»;
-- `server/seed/seed.meta.json` — описание полей Tangl без правил и показателей реальных объектов;
-- `server/seed/semantic/*.json` — минимальные справочники корпусов, цветов, ставок и сопоставлений;
-- `web/src/api/mock-articles.json` и `web/src/api/mock.js` — автономный демо-режим интерфейса,
-  когда API на порту 8790 недоступен. Идентификаторы в нём заведомо фиктивные
-  (`00000000-…`, `DEMO-…`, `demo@example.invalid`).
+- `server/seed/positions.seed.json` contains six example Summary report items.
+- `server/seed/positions-tep.seed.json` contains four example technical and economic indicators.
+- `server/seed/seed.meta.json` describes Tangl fields without any project-specific rules or values.
+- `server/seed/semantic/*.json` contains minimal building, color, rate, and matching examples.
+- `web/src/api/mock-articles.json` and `web/src/api/mock.js` power the browser demo when the API on
+  port 8790 is unavailable. Their identifiers are fictional.
 
-Совпадение названий демо-позиций с реальной отчётностью случайно; данные не являются выгрузкой
-какого-либо проекта.
+## Connect your own data
 
-## Как подключить собственные данные
+1. Start BI and create a report. It starts with the synthetic demo fixtures.
+2. Replace items in the report item builder or customize `positions.seed.json` and
+   `positions-tep.seed.json` under `server/seed/`. Items use `id`, `code`, `name`, `group`, `sheet`,
+   `path` (four levels), `levels`, `sort`, `unit`, and `measure`, plus the filter and formula
+   fields used in the existing fixtures.
+3. Customize the detail sheet reference files in `server/seed/semantic/` for building order,
+   room and door colors, reinforcement rates, facades, and the legend.
+4. Adapt modules under `server/src/semantic/` to match any project-specific classifications.
+5. For the `bimcontour` source, install [BimContour Exporter](https://github.com/BimContour/bimcontour-exporter),
+   start [BimContour Storage](https://github.com/BimContour/bimcontour-storage) with `npm start` on
+   port 8788, and export a Revit model. The exporter uses the same notation as the existing report
+   formulas, including `Pars.*`, `Pars.Тип.Pars.*`, `Materials.N.Volume`, and `Boundings.*`.
+   Lengths use millimeters, areas use square meters, volumes use cubic meters, and view geometry
+   uses meters. Numeric values use invariant strings. Configure the Storage URL with
+   `BIMCONTOUR_STORAGE_URL`. BI stores materialized report snapshots.
+6. For Tangl, obtain a token through the Tangl Revit plugin. BI reads
+   `%APPDATA%\Tangl\Revit\TanglExportRevit.cfg` or the path in `TANGL_CFG_PATH`. Keep that
+   configuration, `.env` files, database dumps, exports, screenshots, and logs out of Git.
 
-1. Запустите сервис и создайте отчёт в интерфейсе — он получит нейтральный демо-сид.
-2. Замените позиции в конструкторе или подготовьте собственные `positions.seed.json` и
-   `positions-tep.seed.json` в `server/seed/`. Формат позиции:
-   `id`, `code`, `name`, `group`, `sheet`, `path` (4 уровня), `levels`, `sort`, `unit`, `measure`,
-   `formula`, `fields`, `conditions` (`{op, children}`), `typeId`, `enabled`, `source`.
-3. Для детальных листов обновите справочники `server/seed/semantic/`: порядок корпусов, цвета
-   помещений/дверей, ставки арматуры, таблицу фасадов и легенду.
-4. Если ваши классификаторы отличаются от демонстрационных, настройте модули
-   `server/src/semantic/` под свои правила. Публичная версия намеренно не содержит отраслевых
-   карт конкретного заказчика.
-5. Для второго источника (`bimcontour`) установите [BimContour Exporter](https://github.com/BimContour/bimcontour-exporter),
-   запустите [BimContour Storage](https://github.com/BimContour/bimcontour-storage) (`npm start`,
-   порт 8788) и выгрузите модель из Revit. Поля параметров плагин именует в той же нотации
-   `Pars.*` / `Pars.Тип.Pars.*` / `Materials.N.Volume` / `Boundings.*`, поэтому позиции и формулы
-   работают без изменений. Числа передаются строками в инвариантном формате, единицы:
-   длины — мм, площади — м², объёмы — м³, геометрия viewer — метры. Адрес хранилища для BI
-   задаётся `BIMCONTOUR_STORAGE_URL`. Данные BimContour в `data/` BI не сохраняются: BI хранит
-   только материализованные снимки отчётов.
-6. Токен Tangl выдаёт Revit-плагин Tangl. Он читается при запуске из
-   `%APPDATA%\Tangl\Revit\TanglExportRevit.cfg` (или пути `TANGL_CFG_PATH`) и никогда не сохраняется
-   в репозитории. Не коммитьте конфиг, `.env`, дампы БД, выгрузки CSV/XLSX, скриншоты и логи.
+## Local files
 
-## Локальные файлы
+BI uses `data/` or `BIMCONTOUR_DATA_DIR` for generated files.
 
-Всё, что создаётся во время работы, лежит в `data/` (или `BIMCONTOUR_DATA_DIR`) и исключено из Git:
+- `data/bimcontour-bi.sqlite` holds the Tangl catalog cache, snapshots, reports, items, matches, and history.
+- `data/raw/` holds raw Tangl responses for diagnostics.
+- `data/reports/<id>/` holds uploaded XLSX schedules.
+- `data/dwh/`, `data/ui/`, and `data/ref/` hold optional supporting files.
 
-- `data/bimcontour-bi.sqlite` — кэш каталога Tangl, наборы-снимки обоих источников, отчёты,
-  позиции, совпадения, история;
-- `data/raw/` — сырые ответы Tangl для диагностики;
-- `data/reports/<id>/` — загруженные экспликации XLSX;
-- `data/dwh/`, `data/ui/`, `data/ref/` — служебные каталоги, если они созданы.
+BimContour Storage keeps exports, versions, rows, geometry, and staging data in
+`BIMCONTOUR_STORAGE_DATA_DIR`, which defaults to `data/` in its own checkout. Git ignores both data
+directories. Check `git status`, `git diff --cached`, and the outgoing commit history before publishing a fork.
 
-Выгрузки BimContour (SQLite моделей/версий/строк/геометрии и staging-порции) лежат в каталоге
-сервиса `bimcontour-storage` (`BIMCONTOUR_STORAGE_DATA_DIR`, по умолчанию его `data/`). Он также
-исключён из Git. В публичных репозиториях нет реальных выгрузок и токенов; примеры в тестах
-синтетические.
+## Contributions
 
-Перед публикацией собственного форка проверьте `git status`, `git diff --cached` и историю коммитов:
-в них не должно быть ничего из `data/`, токенов и пользовательских выгрузок.
-
-## Правила для контрибьюторов
-
-Публичный репозиторий не принимает продакшн-данные, персональные данные, внутренние адреса,
-реальные идентификаторы объектов и секреты. Примеры и тесты должны использовать синтетические
-имена и значения. Подробнее — в [CONTRIBUTING.md](../CONTRIBUTING.md).
+Use synthetic names and values. Keep project and personal data, internal addresses, real object
+identifiers, and secrets out of contributions. See [Contributing](../CONTRIBUTING.md).
