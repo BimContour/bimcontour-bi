@@ -306,12 +306,7 @@ async function resolveBimcontourItems(body) {
 
 /** Start an async sync job. Returns the job (already registered). */
 export async function startSync(body) {
-  if (activeJobId) {
-    const cur = jobs.get(activeJobId);
-    if (cur && cur.state === 'running') {
-      throw conflict('sync_in_progress', `Уже выполняется синхронизация ${activeJobId}`, { jobId: activeJobId });
-    }
-  }
+  assertSyncIdle();
   const source = body?.source ? String(body.source) : db.metaGet('active_source', 'tangl');
   if (!['tangl', 'dwh', 'bimcontour'].includes(source)) {
     throw badRequest('bad_source', 'source должен быть "tangl", "bimcontour" или "dwh"');
@@ -320,6 +315,7 @@ export async function startSync(body) {
   if (source === 'dwh') items = await resolveDwhItems(body);
   else if (source === 'bimcontour') items = await resolveBimcontourItems(body);
   else items = resolveSyncItems(body);
+  assertSyncIdle();
   const job = createSyncJob(items);
   const options = {
     force: Boolean(body?.options?.force),
@@ -335,6 +331,13 @@ export async function startSync(body) {
       .finally(() => { if (activeJobId === job.id) activeJobId = null; });
   });
   return job;
+}
+
+function assertSyncIdle() {
+  const job = jobs.get(activeJobId);
+  if (job?.state === 'queued' || job?.state === 'running') {
+    throw conflict('sync_in_progress', `Уже выполняется синхронизация ${job.id}`, { jobId: job.id });
+  }
 }
 
 async function runJob(job, options) {
@@ -420,7 +423,7 @@ async function syncItem(job, item, idx, options) {
     item.elements = existing.elements;
     job.addLog('info', `${item.modelName}: версия ${item.versionIndex ?? versionId} уже синхронизирована (set #${existing.set_id}, ${existing.elements} элементов) — пропуск (force=1 для повторной загрузки)`);
     job.setProgress(job.progress.done + 1, job.progress.total || 1, `${item.modelName}: пропуск (уже синхронизировано)`);
-    return { setId: existing.set_id, versionId, elements: existing.elements, fields: existing.fields, skipped: true };
+    return { setId: existing.set_id, modelId: item.modelId, versionId, elements: existing.elements, fields: existing.fields, skipped: true };
   }
 
   // ---- prepare --------------------------------------------------------------
@@ -626,5 +629,5 @@ async function syncItem(job, item, idx, options) {
   job.setProgress(done, totalWeight, `${item.modelName}: готово (${elements.length} элементов)`);
   job.addLog('info', `Набор #${setId} готов: ${elements.length} элементов, полей ${fields.length}. Снимки отчётов не меняются автоматически — обновите отчёт вручную.`);
 
-  return { setId, versionId, elements: elements.length, fields: fields.length, matches: 0, classified: 0 };
+  return { setId, modelId: item.modelId, versionId, elements: elements.length, fields: fields.length, matches: 0, classified: 0 };
 }

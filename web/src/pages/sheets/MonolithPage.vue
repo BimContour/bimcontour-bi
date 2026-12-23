@@ -7,6 +7,8 @@
  */
 import { computed, ref } from 'vue'
 
+import { api } from '@/api'
+import { refreshCurrentReportMeta } from '@/stores/app'
 import {
   clearSelectionIfRowGone,
   useDetailPage,
@@ -18,9 +20,10 @@ import RebarRatesPanel from '@/components/semantic/RebarRatesPanel.vue'
 import SheetHeader from '@/components/semantic/SheetHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
-import ViewerPanel from '@/components/general/ViewerPanel.vue'
+import ReportViewerSlot from '@/components/general/ReportViewerSlot.vue'
 
 const SPLIT_KEY = 'bimcontour:reports:split-monolith'
+const RATES_SPLIT_KEY = 'bimcontour:reports:split-monolith-rates'
 
 const {
   data,
@@ -38,7 +41,7 @@ const {
   reportId,
   setIdsKey,
   reload,
-} = useDetailPage('monolith', { onLoaded: clearSelectionIfRowGone })
+} = useDetailPage('monolith', { onLoaded: clearSelectionIfRowGone, loadWithoutSets: true })
 
 const { selectedRowId, focusRow, clearFocus } = useDetailRowFocus('monolith', {
   reportId,
@@ -81,6 +84,14 @@ function onBuildingSelect(value) {
   selectedBuilding.value = next
   clearFocus()
 }
+
+async function saveRebarRates(rebarRates) {
+  const id = reportId.value
+  const result = await api.reportUpdate(id, { settings: { rebarRates } })
+  if (reportId.value !== id) return
+  refreshCurrentReportMeta(result)
+  await reload()
+}
 </script>
 
 <template>
@@ -117,30 +128,42 @@ function onBuildingSelect(value) {
       label="Ширина таблицы монолита и 3D-вьюера"
     >
       <template #first>
-        <div class="monolith-page__left">
-          <DetailTreeTable
-            title="Поэтажный расчет монолита и арматуры"
-            :rows="visibleRows"
-            :columns="columns"
-            :totals="visibleTotals"
-            :loading="loading"
-            :error="tableError"
-            :selected-row-id="selectedRowId"
-            :empty-title="emptyTitle"
-            :empty-text="emptyText"
-            search-placeholder="Поиск по дереву"
-            @select="focusRow"
-            @retry="reload"
-            @clear="clearFocus"
-          />
-          <RebarRatesPanel v-if="rates.length" :rates="rates" />
-        </div>
+        <SplitPane
+          class="monolith-page__left"
+          orientation="horizontal"
+          :storage-key="RATES_SPLIT_KEY"
+          :default-ratio="0.68"
+          :min-first="160"
+          :min-second="125"
+          label="Высота таблицы монолита и расхода арматуры"
+        >
+          <template #first>
+            <DetailTreeTable
+              title="Поэтажный расчет монолита и арматуры"
+              :rows="visibleRows"
+              :columns="columns"
+              :totals="visibleTotals"
+              :loading="loading"
+              :error="tableError"
+              :selected-row-id="selectedRowId"
+              :empty-title="emptyTitle"
+              :empty-text="emptyText"
+              search-placeholder="Поиск по дереву"
+              @select="focusRow"
+              @retry="reload"
+              @clear="clearFocus"
+            />
+          </template>
+          <template #second>
+            <RebarRatesPanel :rates="rates" :save-rates="saveRebarRates" />
+          </template>
+        </SplitPane>
       </template>
 
       <template #second>
-        <section class="pbi-card sheet-viewer">
-          <ViewerPanel :building="selectedBuilding" />
-        </section>
+        <div class="sheet-viewer">
+          <ReportViewerSlot :building="selectedBuilding" />
+        </div>
       </template>
     </SplitPane>
   </div>
@@ -166,16 +189,13 @@ function onBuildingSelect(value) {
 }
 
 .monolith-page__left {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pbi-gap);
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
+  min-height: 296px;
 }
 
 .sheet-viewer {
+  display: flex;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }

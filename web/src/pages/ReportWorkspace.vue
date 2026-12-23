@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, shallowRef, watch } from 'vue'
 
 import { api } from '@/api'
 import {
@@ -7,13 +7,15 @@ import {
   enterReport,
   navigate,
   recalculateCurrentReport,
-  refreshCurrentReport,
   showToast,
 } from '@/stores/app'
-import { syncState } from '@/stores/sync'
+import { reportDataRefreshBusy } from '@/stores/sync'
 import { fmtCount, fmtDateTime, fmtInt, fmtModelsCount } from '@/utils/format'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
+import ReportViewer from '@/components/general/ReportViewer.vue'
+import { reportViewerSlotKey } from '@/components/general/report-viewer-slot'
+import { reportPlanCacheKey } from '@/components/semantic/report-plan-cache'
 import GeneralPage from '@/pages/GeneralPage.vue'
 import PositionsPage from '@/pages/PositionsPage.vue'
 import ReportSettingsPage from '@/pages/ReportSettingsPage.vue'
@@ -48,6 +50,21 @@ function readCollapsed() {
 const collapsed = ref(readCollapsed())
 const reportId = computed(() => appState.reportId)
 const report = computed(() => appState.report)
+const viewerSlot = shallowRef(null)
+provide(reportViewerSlotKey, viewerSlot)
+const reportPlanCache = new Map()
+provide(reportPlanCacheKey, reportPlanCache)
+
+function releaseReportPlans() {
+  for (const lease of reportPlanCache.values()) lease.release()
+  reportPlanCache.clear()
+}
+
+watch(
+  [reportId, () => appState.status?.activeSource, () => appState.reportDataVersion, () => appState.reportRefreshRevision],
+  releaseReportPlans,
+)
+onBeforeUnmount(releaseReportPlans)
 const section = computed(() => appState.section || 'general')
 const sectionComponent = computed(() => {
   if (section.value === 'positions') return PositionsPage
@@ -67,15 +84,7 @@ const sheets = computed(() => {
 const loading = computed(() => appState.reportLoading)
 const error = computed(() => appState.reportError)
 const recalculating = computed(() => appState.reportRecalculating)
-const refreshing = computed(() => appState.reportRefreshing)
-/** Идёт цикл «Обновить данные»/синхронизация: ручные кнопки баннера не должны мешать. */
-const syncBusy = computed(() => {
-  if (appState.dataRefreshing) return true
-  if (!syncState.open) return false
-  if (syncState.starting || syncState.postProcessing === 'report') return true
-  return ['queued', 'running'].includes(syncState.job?.state)
-})
-const refreshBusy = computed(() => refreshing.value || recalculating.value || syncBusy.value)
+const refreshBusy = computed(reportDataRefreshBusy)
 const savingVersion = ref(false)
 const versionsCount = computed(() => Number(report.value?.versionsCount) || 0)
 
@@ -119,7 +128,7 @@ const newerModelsLabel = computed(() =>
 const attentionText = computed(() => {
   if (hasNewerVersions.value) {
     const models = newerModelsLabel.value ? `: ${newerModelsLabel.value}` : ''
-    return `Доступны новые версии моделей${models}. Снимок отчёта не изменится, пока вы его не обновите.`
+    return `Доступны новые версии моделей${models}. Чтобы загрузить их, нажмите «Обновить данные» рядом со списком моделей отчёта.`
   }
   return 'Отчёт требует пересчёта совпадений.'
 })
@@ -276,18 +285,7 @@ async function saveVersion() {
         <span class="report-attention__text">{{ attentionText }}</span>
         <span class="pbi-card__spacer" />
         <button
-          v-if="hasNewerVersions"
-          type="button"
-          class="pbi-btn pbi-btn--primary pbi-btn--xs"
-          :disabled="refreshBusy"
-          @click="refreshCurrentReport"
-        >
-          <span v-if="refreshing" class="pbi-spinner pbi-spinner--sm pbi-spinner--light" />
-          <Icon v-else name="refresh" :size="11" />
-          {{ refreshing ? 'Обновление…' : 'Обновить отчёт' }}
-        </button>
-        <button
-          v-else
+          v-if="report.needsRecalc"
           type="button"
           class="pbi-btn pbi-btn--sm"
           :disabled="refreshBusy"
@@ -322,6 +320,7 @@ async function saveVersion() {
         <KeepAlive :max="2">
           <component :is="sectionComponent" :key="`${reportId}:${section}:${appState.sheetId}`" />
         </KeepAlive>
+        <ReportViewer v-if="report.id === reportId" :key="reportId" />
       </template>
     </div>
   </div>

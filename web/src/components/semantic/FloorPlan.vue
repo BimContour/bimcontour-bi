@@ -1,26 +1,31 @@
 <script setup>
 /**
- * SVG-план этажа для листов «Двери» и «Помещения».
- * Данные — GET /api/reports/:id/pages/:page/plan?building=&floor=.
- * Рисует помещения (цвет назначения, полупрозрачно), двери (цвет типа двери),
- * стены/окна/колонны — приглушённо; селекторы корпуса/этажа, легенда,
- * предупреждения/пусто/ошибка. Клик по помещению/двери эмитит `select` (или null по пустому месту).
- * Колесо мыши / кнопки меняют масштаб, левая кнопка мыши перемещает увеличенный план.
+ * SVG floor plan for the "Doors" and "Premises" sheets.
+ * Data comes from GET /api/reports/:id/pages/:page/plan?building=&floor=.
+ * Rooms are filled by purpose and semi-transparent, doors use their type color,
+ * walls/windows/columns are muted. Includes building/floor selectors, legend,
+ * warnings/empty/error states. Clicking a selectable element (room, door, wall)
+ * emits `select` (or null on empty space). The mouse wheel / buttons change zoom
+ * up to 1200%, and dragging with the left mouse button pans the zoomed plan.
+ * The ruler snaps to contour corners within 12 screen pixels.
  */
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 
 import { api } from '@/api'
 import { apiState } from '@/api/state'
 import { appState } from '@/stores/app'
 import { getCachedReport, putCachedReport } from '@/utils/reportCache'
+import { reportPlanCacheKey } from './report-plan-cache'
 import { formatDistance } from '@/utils/format'
 import {
+  PLAN_ZOOM_LEVELS,
   floorLabel,
   normalizeFloor,
   planItemInfo,
   planItemKey,
   planLabelLines,
 } from '@/components/semantic/planUtils'
+import { collectPlanCorners, findNearestCorner } from '@/components/semantic/planSnap.js'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
 
@@ -40,7 +45,7 @@ const props = defineProps({
   selectedKeys: { type: Array, default: () => [] },
   title: { type: String, default: 'План этажа' },
   /** Категории, по которым можно кликать. */
-  selectableCategories: { type: Array, default: () => ['Помещение', 'Дверь'] },
+  selectableCategories: { type: Array, default: () => ['Помещение', 'Дверь', 'Стена'] },
 })
 
 const emit = defineEmits(['update:building', 'update:floor', 'select'])
@@ -61,6 +66,8 @@ const hoveredKey = ref('')
 const loadSeq = ref(0)
 const rulerActive = ref(false)
 const rulerPoints = ref([])
+const snapCandidate = ref(null)
+const SNAP_RADIUS_PX = 12
 const rulerDistance = computed(() => {
   const [a, b] = rulerPoints.value
   return b ? formatDistance(Math.hypot(b.x - a.x, b.y - a.y) / 100) : ''
@@ -72,11 +79,15 @@ const rulerMidpoint = computed(() => {
 const rulerHint = computed(() => rulerDistance.value || (
   rulerPoints.value.length ? 'Укажите вторую точку' : 'Укажите первую точку'
 ))
-watch(plan, () => { rulerPoints.value = [] })
+watch(plan, () => {
+  rulerPoints.value = []
+  snapCandidate.value = null
+})
 
 function toggleRuler() {
   rulerActive.value = !rulerActive.value
   rulerPoints.value = []
+  snapCandidate.value = null
 }
 
 function measurePlanClick(event) {
@@ -84,10 +95,29 @@ function measurePlanClick(event) {
   event.stopPropagation()
   const transform = event.currentTarget.getScreenCTM()
   if (!transform) return
-  const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse())
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return
-  const point = { x, y }
+  const snapped = findNearestCorner(snapCorners.value, event.clientX, event.clientY, transform, SNAP_RADIUS_PX)
+  let point
+  if (snapped) {
+    point = snapped
+  } else {
+    const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse())
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    point = { x, y }
+  }
+  snapCandidate.value = snapped
   rulerPoints.value = rulerPoints.value.length === 1 ? [rulerPoints.value[0], point] : [point]
+}
+
+function onSvgPointerMove(event) {
+  if (!rulerActive.value) return
+  const transform = event.currentTarget.getScreenCTM()
+  snapCandidate.value = transform
+    ? findNearestCorner(snapCorners.value, event.clientX, event.clientY, transform, SNAP_RADIUS_PX)
+    : null
+}
+
+function onSvgPointerLeave() {
+  snapCandidate.value = null
 }
 const planPanel = ref(null)
 const fullscreenButton = ref(null)
@@ -159,7 +189,7 @@ watch(viewportEl, (element, _, onCleanup) => {
   onCleanup(() => observer.disconnect())
 })
 /** Уровни масштаба: 100% — план вписан в блок; дальше — увеличение с прокруткой. */
-const ZOOM_LEVELS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6]
+const ZOOM_LEVELS = PLAN_ZOOM_LEVELS
 const zoomIndex = ref(0)
 const zoom = computed(() => ZOOM_LEVELS[zoomIndex.value] || 1)
 const zoomPercent = computed(() => Math.round(zoom.value * 100))
@@ -190,10 +220,14 @@ const modelScene = shallowRef(null)
 const modelLoading = ref(false)
 const modelError = ref('')
 const modelRetry = ref(0)
+const reportPlanCache = inject(reportPlanCacheKey, null)
+let lastPlanRefresh = appState.reportRefreshRevision
 const modelKey = computed(() => (
   active.value && apiState.mode === 'live' && appState.status?.activeSource === 'tangl'
     && props.reportId && props.setIds
-    ? JSON.stringify([props.reportId, props.setIds, appState.reportDataVersion || '', modelRetry.value])
+    ? JSON.stringify([
+        props.reportId, props.setIds, appState.reportDataVersion || '', appState.reportRefreshRevision, modelRetry.value,
+      ])
     : ''
 ))
 const modelContours = computed(() => planSource.value === 'bimcontour' || plan.value?.geometrySource === 'tangl')
@@ -217,12 +251,26 @@ watch(modelKey, async (key, _, onCleanup) => {
   modelError.value = ''
   modelLoading.value = Boolean(key)
   if (!key) return
-  const [reportId, setIds, dataVersion] = JSON.parse(key)
+  const [reportId, setIds, dataVersion, refreshRevision] = JSON.parse(key)
   try {
     const { acquireTanglPlan } = await import('./tangl-plan.js')
     if (cancelled) return
-    const lease = acquireTanglPlan(reportId, setIds, dataVersion)
-    release = lease.release
+    const snapshotKey = JSON.stringify([reportId, setIds, dataVersion, refreshRevision])
+    let lease = reportPlanCache?.get(snapshotKey)
+    if (!lease) {
+      lease = acquireTanglPlan(reportId, setIds, dataVersion, refreshRevision)
+      if (reportPlanCache) {
+        reportPlanCache.set(snapshotKey, lease)
+        const acquired = lease
+        acquired.result.catch(() => {
+          if (reportPlanCache.get(snapshotKey) !== acquired) return
+          reportPlanCache.delete(snapshotKey)
+          acquired.release()
+        })
+      } else {
+        release = lease.release
+      }
+    }
     const scene = await lease.result
     if (cancelled) return
     modelScene.value = scene
@@ -245,6 +293,7 @@ onDeactivated(() => { active.value = false })
 
 const requestKey = computed(() =>
   [
+    active.value,
     props.reportId ?? '',
     props.page || '',
     planSource.value,
@@ -256,6 +305,7 @@ const requestKey = computed(() =>
     // dataVersion меняется при обновлении отчёта — план перечитывается,
     // при неизменной версии F5 берёт план из IndexedDB (см. loadPlan).
     appState.reportDataVersion || '',
+    appState.reportRefreshRevision,
   ].join('\u0001'),
 )
 
@@ -321,9 +371,10 @@ async function loadPlan() {
     return
   }
   const dataVersion = appState.reportDataVersion || ''
+  const refreshRevision = appState.reportRefreshRevision
   const cacheKey = JSON.stringify(['plan', reportId, page, building, floor, source,
     source === 'bimcontour' ? props.setIds : ''])
-  if (dataVersion && source === 'bimcontour') {
+  if (dataVersion && source === 'bimcontour' && refreshRevision === lastPlanRefresh) {
     const cached = await getCachedReport(cacheKey, dataVersion)
     if (seq !== loadSeq.value) return
     if (cached && (appState.reportDataVersion || '') === dataVersion) {
@@ -350,6 +401,7 @@ async function loadPlan() {
       ? await api.reportPlan({ reportId, page, setIds: props.setIds || undefined, building, floor })
       : modelPlan
     if (seq !== loadSeq.value) return
+    lastPlanRefresh = refreshRevision
     plan.value = result && typeof result === 'object' ? result : null
     /* В кэш пишем исходный ответ, а не reactive-прокси plan.value: IndexedDB
        не умеет structured clone прокси (DataCloneError). */
@@ -381,6 +433,7 @@ const rawItems = computed(() =>
     (item) => item && typeof item.path === 'string' && item.path.trim(),
   ),
 )
+const snapCorners = computed(() => collectPlanCorners(rawItems.value))
 
 const decorated = computed(() => {
   const selectable = new Set((props.selectableCategories || []).map((item) => String(item)))
@@ -469,14 +522,17 @@ const svgLabel = computed(() => {
 const selectedKeySet = computed(() => new Set(
   [props.selectedKey, ...props.selectedKeys].map((key) => String(key || '').trim()).filter(Boolean),
 ))
-const selectedKeyNorm = computed(() => decorated.value.find((item) => selectedKeySet.value.has(item.matchKey))?.matchKey || '')
+const selectedItems = computed(() => decorated.value.filter((item) => (
+  Boolean(item.matchKey) && selectedKeySet.value.has(item.matchKey)
+)))
+const selectedKeyNorm = computed(() => selectedItems.value[0]?.matchKey || '')
 
 function findItem(key) {
   if (!key) return null
   return decorated.value.find((item) => item.matchKey === key) || null
 }
 
-const selectedItem = computed(() => findItem(selectedKeyNorm.value))
+const selectedItem = computed(() => selectedItems.value[0] || null)
 const hoveredItem = computed(() => findItem(hoveredKey.value))
 
 const labelCandidates = computed(() => [...rooms.value, ...doors.value, ...walls.value].flatMap((item) => {
@@ -547,7 +603,7 @@ async function revealSelected() {
   await nextTick()
   const vp = viewportEl.value
   if (!vp || !selectedKeyNorm.value) return
-  const element = vp.querySelector('.floor-plan__item--room.is-selected, .floor-plan__item--door.is-selected')
+  const element = vp.querySelector('.floor-plan__item.is-selected')
   if (!element || typeof element.getBoundingClientRect !== 'function') return
   const rect = element.getBoundingClientRect()
   const view = vp.getBoundingClientRect()
@@ -595,6 +651,7 @@ function setZoomIndex(next, anchor = null) {
   const ratioX = (vp.scrollLeft + relX) / beforeWidth
   const ratioY = (vp.scrollTop + relY) / beforeHeight
   zoomIndex.value = index
+  snapCandidate.value = null
   nextTick(() => {
     const el = viewportEl.value
     if (!el) return
@@ -887,6 +944,8 @@ function retry() {
               role="img"
               :aria-label="svgLabel"
               @click.capture="measurePlanClick"
+              @mousemove="onSvgPointerMove"
+              @mouseleave="onSvgPointerLeave"
               @click="onSvgClick"
             >
           <!-- помещения: цвет назначения, полупрозрачно -->
@@ -895,8 +954,8 @@ function retry() {
             :key="item.key"
             v-memo="[item.key, selectedKeySet, item.raw.fill, item.raw.stroke, item.raw.path, modelContours]"
             :d="item.raw.path"
-            class="floor-plan__item floor-plan__item--room floor-plan__item--clickable"
-            :class="{ 'is-selected': isSelected(item) }"
+            class="floor-plan__item floor-plan__item--room"
+            :class="{ 'is-selected': isSelected(item), 'floor-plan__item--clickable': item.interactive }"
             :fill="item.raw.fill || ROOM_DEFAULT_FILL"
             :fill-rule="modelContours ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 0.72 : 0.48"
@@ -927,16 +986,21 @@ function retry() {
           <path
             v-for="item in walls"
             :key="item.key"
-            v-memo="[item.key, item.raw.path, item.raw.open, modelContours]"
+            v-memo="[item.key, selectedKeySet, item.raw.path, item.raw.stroke, item.raw.open, modelContours]"
             :d="item.raw.path"
             class="floor-plan__item floor-plan__item--wall"
+            :class="{ 'is-selected': isSelected(item), 'floor-plan__item--clickable': item.interactive }"
             :fill="item.raw.open ? 'none' : '#c9c7c4'"
             :fill-rule="modelContours ? 'evenodd' : undefined"
-            fill-opacity="0.62"
+            :fill-opacity="isSelected(item) ? 0.9 : 0.62"
             :stroke="item.raw.open ? item.raw.stroke : 'none'"
             stroke-width="1"
+            :data-plan-key="item.matchKey"
+            :data-category="item.raw.category"
+            :title="item.title"
             @mouseenter="onItemEnter(item)"
             @mouseleave="onItemLeave(item)"
+            @click.stop="onItemClick(item)"
           />
           <path
             v-for="item in windows"
@@ -965,8 +1029,8 @@ function retry() {
             :key="item.key"
             v-memo="[item.key, selectedKeySet, item.raw.fill, item.raw.stroke, item.raw.path, item.raw.open, modelContours]"
             :d="item.raw.path"
-            class="floor-plan__item floor-plan__item--door floor-plan__item--clickable"
-            :class="{ 'is-selected': isSelected(item) }"
+            class="floor-plan__item floor-plan__item--door"
+            :class="{ 'is-selected': isSelected(item), 'floor-plan__item--clickable': item.interactive }"
             :fill="item.raw.open ? 'none' : (item.raw.fill || DOOR_DEFAULT_FILL)"
             :fill-rule="modelContours ? 'evenodd' : undefined"
             :fill-opacity="isSelected(item) ? 1 : 0.92"
@@ -997,9 +1061,18 @@ function retry() {
             class="floor-plan__outline floor-plan__outline--hover"
           />
           <path
-            v-if="selectedItem"
-            :d="selectedItem.raw.path"
+            v-for="item in selectedItems"
+            :key="'selected|' + item.key"
+            :d="item.raw.path"
             class="floor-plan__outline floor-plan__outline--selected"
+            :data-outline-category="item.raw.category"
+          />
+          <circle
+            v-if="rulerActive && snapCandidate"
+            class="floor-plan__snap-corner"
+            :cx="snapCandidate.x"
+            :cy="snapCandidate.y"
+            :r="labelSize * 0.55"
           />
           <g class="floor-plan__labels" :font-size="labelSize" :stroke-width="labelSize * 0.28" aria-hidden="true">
             <text v-for="label in planLabels" :key="label.key" :x="label.x" :y="label.y">
@@ -1145,6 +1218,14 @@ function retry() {
   paint-order: stroke;
   text-anchor: middle;
   font-weight: 700;
+}
+
+.floor-plan__snap-corner {
+  fill: rgba(232, 89, 12, 0.16);
+  stroke: #e8590c;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .floor-plan__header {
@@ -1353,6 +1434,7 @@ function retry() {
 .floor-plan__outline--selected {
   stroke: var(--pbi-accent-dark);
   stroke-width: 2.6;
+  stroke-linejoin: round;
 }
 
 .floor-plan__info {

@@ -252,6 +252,7 @@ class MarqueeAreaSelectionExtension extends AreaSelectionExtension {
 }
 
 const props = defineProps({
+  active: { type: Boolean, default: true },
   /** GUID версии модели Tangl. Пусто — пустое состояние. */
   versionId: { type: String, default: '' },
   /** ElNum в нумерации Tangl getTable (как в /api/reports/:id/report/elements и матрице). Одна модель. */
@@ -283,9 +284,16 @@ const props = defineProps({
    * null — глобальный режим: читаем/пишем localStorage, как раньше.
    */
   graphicsSettings: { type: Object, default: null },
+  /**
+   * Where to teleport the properties panel (a separate block outside the viewer).
+   * null keeps the previous embedded mode inside the viewer stage.
+   */
+  propertiesHost: { type: [Object, String], default: null },
+  /** Whether the external properties block is collapsed (keeps the toolbar button state accurate). */
+  propertiesCollapsed: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['ready', 'select', 'error', 'graphics-change'])
+const emit = defineEmits(['ready', 'select', 'error', 'graphics-change', 'toggle-properties', 'collapse-properties'])
 
 const uid = useId()
 const safeUid = String(uid).replace(/[^a-zA-Z0-9_-]/g, '')
@@ -1321,6 +1329,10 @@ function stepProperty(delta) {
 
 function toggleProperties() {
   if (status.value !== 'ready') return
+  if (props.propertiesHost) {
+    emit('toggle-properties')
+    return
+  }
   propertiesOpen.value = !propertiesOpen.value
   if (propertiesOpen.value) {
     loadElementProperties()
@@ -1331,6 +1343,10 @@ function toggleProperties() {
 }
 
 function closeProperties() {
+  if (props.propertiesHost) {
+    emit('collapse-properties')
+    return
+  }
   propertiesOpen.value = false
   propertySeq += 1
   propertyLoading.value = false
@@ -1353,7 +1369,7 @@ function isEditableTarget(target) {
 }
 
 function onHotkey(event) {
-  if (disposed || status.value !== 'ready') return
+  if (!props.active || disposed || status.value !== 'ready') return
   if (event.repeat) return
   if (event.ctrlKey || event.metaKey || event.altKey) return
   const root = rootRef.value
@@ -1389,8 +1405,18 @@ function onHotkey(event) {
 
 /* --------------------------------------------------------------- lifecycle */
 
+let viewportObserver
+
+function resizeViewer() {
+  if (!props.active || disposed || !managersReady || status.value !== 'ready') return
+  renderManager?.onResize?.()
+  renderManager?.requestUpdate?.(true)
+}
+
 onMounted(() => {
   loadVersions(sceneVersions.value)
+  viewportObserver = new ResizeObserver(resizeViewer)
+  if (viewportRef.value) viewportObserver.observe(viewportRef.value)
   window.addEventListener('keydown', onHotkey)
 })
 
@@ -1415,10 +1441,13 @@ onBeforeUnmount(() => {
   disposed = true
   loadSeq += 1
   propertySeq += 1
+  viewportObserver?.disconnect()
   window.removeEventListener('keydown', onHotkey)
   disposeBoundsHelper()
   destroyManagers()
 })
+
+watch(() => props.active, resizeViewer, { flush: 'post' })
 
 watch(
   () => [props.versionId, JSON.stringify(props.versions || [])],
@@ -1523,7 +1552,7 @@ defineExpose({
   closeProperties: () => closeProperties(),
   stepProperty: (delta) => stepProperty(delta),
   getPropertiesState: () => ({
-    open: propertiesOpen.value,
+    open: propertiesOpen.value && !props.propertiesCollapsed,
     loading: propertyLoading.value,
     error: propertyError.value,
     element: propertyElement.value ? { ...propertyElement.value } : null,
@@ -1731,9 +1760,9 @@ defineExpose({
           type="button"
           class="tanglv__tool"
           data-tool="properties"
-          :class="{ 'is-active': propertiesOpen }"
+          :class="{ 'is-active': propertiesOpen && !propertiesCollapsed }"
           :disabled="status !== 'ready'"
-          :aria-pressed="propertiesOpen"
+          :aria-pressed="propertiesOpen && !propertiesCollapsed"
           title="Свойства выбранного элемента из Tangl"
           aria-label="Свойства элемента"
           @click="toggleProperties"
@@ -1790,19 +1819,22 @@ defineExpose({
         </div>
       </div>
 
-      <ViewerPropertiesPanel
-        v-if="propertiesOpen && status === 'ready'"
-        :element="propertyElement"
-        :tree="propertyTree"
-        :loading="propertyLoading"
-        :error="propertyError"
-        :index="propertyIndex"
-        :total="propertyTargets.length"
-        @close="closeProperties"
-        @prev="stepProperty(-1)"
-        @next="stepProperty(1)"
-        @retry="loadElementProperties"
-      />
+      <Teleport :to="propertiesHost || 'body'" :disabled="!propertiesHost">
+        <ViewerPropertiesPanel
+          v-if="propertiesOpen && status === 'ready'"
+          :embedded="Boolean(propertiesHost)"
+          :element="propertyElement"
+          :tree="propertyTree"
+          :loading="propertyLoading"
+          :error="propertyError"
+          :index="propertyIndex"
+          :total="propertyTargets.length"
+          @close="closeProperties"
+          @prev="stepProperty(-1)"
+          @next="stepProperty(1)"
+          @retry="loadElementProperties"
+        />
+      </Teleport>
     </div>
   </div>
 </template>

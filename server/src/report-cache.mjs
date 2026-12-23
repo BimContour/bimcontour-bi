@@ -23,7 +23,7 @@ import { getReportProductExplicationPath } from './report-sources.mjs';
 import { productExplicationSignature } from './semantic/product-explication.mjs';
 
 /** Версия схемы хэша: увеличивать при изменении состава данных в dataVersion. */
-const DATA_VERSION_SCHEMA = 9;
+const DATA_VERSION_SCHEMA = 12;
 
 /** Лимиты серверного кэша. */
 const CACHE_MAX_BYTES = 64 * 1024 * 1024;
@@ -142,6 +142,7 @@ export function reportDataVersion(reportId) {
     ? d.prepare(`SELECT id, data_json, updated_at FROM report_types
         WHERE report_id = ? ORDER BY id`).all(id)
     : [];
+  const settings = parseSettings(report?.settings_json);
   const sets = Number.isFinite(id)
     ? d.prepare(`SELECT s.set_id, s.source, s.model_id, s.model_name, s.version_id,
           s.version_index, s.version_date, s.elements, s.fields, s.field_names_json,
@@ -168,11 +169,10 @@ export function reportDataVersion(reportId) {
           type: report.type,
           recalculatedAt: report.recalculated_at ?? null,
           needsRecalc: Number(report.needs_recalc) ? 1 : 0,
-          dovnos: versionDovnos(parseSettings(report.settings_json).dovnos),
-          dovnosSource: versionDovnosSource(parseSettings(report.settings_json).dovnosSource),
-          dovnosCalculationId: versionDovnosCalculationId(
-            parseSettings(report.settings_json).dovnosCalculationId,
-          ),
+          dovnos: versionDovnos(settings.dovnos),
+          dovnosSource: versionDovnosSource(settings.dovnosSource),
+          dovnosCalculationId: versionDovnosCalculationId(settings.dovnosCalculationId),
+          rebarRates: Object.entries(settings.rebarRates || {}).sort(([a], [b]) => a.localeCompare(b)),
         }
       : null,
     positions: positions.map((row) => ({

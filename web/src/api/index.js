@@ -26,7 +26,7 @@ function isBackendUnavailable(error) {
   return /^http_5\d\d$/.test(error.code) && error.status >= 500
 }
 
-async function call(method, args = []) {
+async function call(method, args = [], { fallback = true } = {}) {
   if (apiState.mode === 'mock') {
     return mockApi[method](...args)
   }
@@ -37,7 +37,7 @@ async function call(method, args = []) {
   } catch (error) {
     if (isBackendUnavailable(error)) {
       markDown(error)
-      return mockApi[method](...args)
+      if (fallback) return mockApi[method](...args)
     }
     throw error
   }
@@ -71,12 +71,12 @@ export const api = {
     call('reportUploadProductExplication', [reportId, name, file]),
   reportDeleteProductExplication: (reportId) =>
     call('reportDeleteProductExplication', [reportId]),
-  reportSheetCreate: (reportId, name) => call('reportSheetCreate', [reportId, name]),
+  reportSheetCreate: (reportId, name, preset) => call('reportSheetCreate', [reportId, name, preset]),
   reportSheetRename: (reportId, sheetId, name) => call('reportSheetRename', [reportId, sheetId, name]),
   reportSheetDelete: (reportId, sheetId) => call('reportSheetDelete', [reportId, sheetId]),
   reportModels: (reportId, models, source) => call('reportModels', [reportId, models, source]),
   reportRecalculate: (reportId) => call('reportRecalculate', [reportId]),
-  reportRefresh: (reportId) => call('reportRefresh', [reportId]),
+  reportRefresh: (reportId, body) => call('reportRefresh', [reportId, body], { fallback: !body?.models }),
   reportVersions: (reportId) => call('reportVersions', [reportId]),
   reportVersion: (reportId, versionIndex) => call('reportVersion', [reportId, versionIndex]),
   reportVersionCreate: (reportId, label) => call('reportVersionCreate', [reportId, label]),

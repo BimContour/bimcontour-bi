@@ -16,7 +16,7 @@ import DetailTreeTable from '@/components/semantic/DetailTreeTable.vue'
 import SheetHeader from '@/components/semantic/SheetHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
-import ViewerPanel from '@/components/general/ViewerPanel.vue'
+import ReportViewerSlot from '@/components/general/ReportViewerSlot.vue'
 
 const SPLIT_KEY = 'bimcontour:reports:split-facade'
 
@@ -132,9 +132,9 @@ function onBuildingSelect(value) {
       </template>
 
       <template #second>
-        <section class="pbi-card sheet-viewer">
-          <ViewerPanel :building="selectedBuilding" />
-        </section>
+        <div class="sheet-viewer">
+          <ReportViewerSlot :building="selectedBuilding" />
+        </div>
       </template>
     </SplitPane>
   </div>
@@ -160,7 +160,9 @@ function onBuildingSelect(value) {
 }
 
 .sheet-viewer {
+  display: flex;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }

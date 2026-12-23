@@ -18,7 +18,10 @@ const props = defineProps({
   selection: { type: Array, default: () => [] },
   /** Версия по умолчанию, если в выделении нет modelVersionId. */
   fallbackVersionId: { type: String, default: '' },
+  /** Panel inside a separate block with a collapse button in its own header. */
+  embedded: { type: Boolean, default: false },
 })
+const emit = defineEmits(['collapse'])
 
 const element = ref(null)
 const loading = ref(false)
@@ -136,11 +139,24 @@ function focusItem(index) {
 </script>
 
 <template>
-  <aside class="bc-props">
+  <aside class="bc-props" :class="{ 'is-embedded': embedded }">
     <header class="bc-props__header">
       <Icon name="list" :size="13" />
       <span class="bc-props__title">Свойства элемента</span>
-      <span v-if="element" class="pbi-badge pbi-badge--muted">{{ totalCount }}</span>
+      <div class="bc-props__header-actions">
+        <span v-if="element" class="pbi-badge pbi-badge--muted">{{ totalCount }}</span>
+        <button
+          v-if="embedded"
+          type="button"
+          class="bc-props__collapse"
+          title="Свернуть блок свойств к ближайшей границе экрана"
+          aria-label="Свернуть свойства элемента"
+          data-collapsible-trigger
+          @click="emit('collapse')"
+        >
+          <Icon name="chevronRight" :size="14" />
+        </button>
+      </div>
     </header>
 
     <div v-if="!items.length" class="bc-props__hint">
@@ -232,6 +248,13 @@ function focusItem(index) {
   border-left: 1px solid var(--pbi-border);
 }
 
+.bc-props.is-embedded {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  border-left: 0;
+}
+
 .bc-props__header {
   display: flex;
   align-items: center;
@@ -249,7 +272,34 @@ function focusItem(index) {
   color: var(--pbi-fg);
 }
 
-.bc-props__header .pbi-badge { margin-left: auto; }
+.bc-props__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.bc-props__collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--pbi-radius-sm);
+  background: transparent;
+  color: var(--pbi-fg-2);
+  cursor: pointer;
+}
+
+.bc-props__collapse:hover,
+.bc-props__collapse:focus-visible {
+  border-color: var(--pbi-border-strong);
+  color: var(--pbi-fg);
+  outline: none;
+}
 
 .bc-props__hint {
   display: flex;

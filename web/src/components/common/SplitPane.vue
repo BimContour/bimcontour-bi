@@ -13,6 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps({
+  orientation: { type: String, default: 'vertical' },
   /** Ключ localStorage; пустой — ширина не сохраняется. */
   storageKey: { type: String, default: '' },
   /** Доля ширины первой панели (0..1), когда сохранённой ширины ещё нет. */
@@ -34,7 +35,7 @@ const props = defineProps({
   label: { type: String, default: 'Разделитель панелей' },
 })
 
-const HANDLE_WIDTH = 11
+const HANDLE_SIZE = 11
 const RATIO_FLOOR = 0.15
 const RATIO_CEIL = 0.85
 const KEY_STEP = 24
@@ -43,7 +44,7 @@ const PERSIST_DELAY = 200
 
 const rootEl = ref(null)
 const handleEl = ref(null)
-const containerWidth = ref(0)
+const containerSize = ref(0)
 const mediaStacked = ref(false)
 const dragging = ref(false)
 const ratio = ref(readRatio())
@@ -54,7 +55,7 @@ let mediaListener = null
 let persistTimer = null
 let settleFrame = 0
 let preserveReady = false
-let dragStartX = 0
+let dragStartCoordinate = 0
 let dragStartSize = 0
 let activePointerId = null
 let previousBodyCursor = ''
@@ -62,11 +63,13 @@ let previousBodyUserSelect = ''
 
 const stacked = computed(() => {
   if (mediaStacked.value) return true
-  const width = containerWidth.value
-  if (!width) return false
-  if (props.minContainer > 0 && width < props.minContainer) return true
-  return width < props.minFirst + props.minSecond + HANDLE_WIDTH
+  const size = containerSize.value
+  if (!size) return false
+  if (props.minContainer > 0 && size < props.minContainer) return true
+  return size < props.minFirst + props.minSecond + HANDLE_SIZE
 })
+
+const horizontal = computed(() => props.orientation === 'horizontal')
 
 function clampRatio(value) {
   if (!Number.isFinite(value)) return props.defaultRatio
@@ -111,51 +114,51 @@ function flushPersist() {
 }
 
 /** Ширина первой панели в px с учётом минимальных ширин обеих панелей. */
-function clampSize(size, total = containerWidth.value) {
+function clampSize(size, total = containerSize.value) {
   if (!total) return Math.round(size)
   const min = props.minFirst
-  const max = Math.max(min, total - HANDLE_WIDTH - props.minSecond)
+  const max = Math.max(min, total - HANDLE_SIZE - props.minSecond)
   return Math.min(Math.max(Math.round(size), min), max)
 }
 
 const firstSize = computed(() =>
-  containerWidth.value ? clampSize(containerWidth.value * ratio.value) : 0,
+  containerSize.value ? clampSize(containerSize.value * ratio.value) : 0,
 )
 
 const percent = computed(() => {
-  const total = containerWidth.value
+  const total = containerSize.value
   if (!total || !firstSize.value) return Math.round(ratio.value * 100)
   return Math.round((firstSize.value / total) * 100)
 })
 
 const firstStyle = computed(() =>
-  stacked.value || !containerWidth.value
+  stacked.value || !containerSize.value
     ? null
-    : { width: `${firstSize.value}px`, flexBasis: `${firstSize.value}px` },
+    : { [horizontal.value ? 'height' : 'width']: `${firstSize.value}px`, flexBasis: `${firstSize.value}px` },
 )
 
 const handleTitle = computed(
-  () => `${props.label}: ${percent.value}% / ${100 - percent.value}%. Перетащите мышью, стрелки ←/→ — точная настройка, двойной клик — сбросить`,
+  () => `${props.label}: ${percent.value}% / ${100 - percent.value}%. Перетащите мышью, стрелки ${horizontal.value ? '↑/↓' : '←/→'} — точная настройка, двойной клик — сбросить`,
 )
 
 function measure() {
-  const width = rootEl.value?.getBoundingClientRect().width
-  if (width) setContainerWidth(Math.round(width))
+  const rect = rootEl.value?.getBoundingClientRect()
+  if (rect) setContainerSize(Math.round(horizontal.value ? rect.height : rect.width))
 }
 
 /** Контейнер изменил ширину: окно или соседний (внешний) разделитель. */
-function setContainerWidth(width) {
-  const previous = containerWidth.value
-  if (!width || width === previous) return
+function setContainerSize(size) {
+  const previous = containerSize.value
+  if (!size || size === previous) return
   if (!props.keepFirstWidth || !previous || !preserveReady) {
-    containerWidth.value = width
+    containerSize.value = size
     return
   }
   // Первая панель уже была отрисована в px — держим её ширину, а не масштабируем вместе
   // с контейнером: разницу забирает вторая (гибкая) панель.
   const keep = clampSize(firstSize.value, previous)
-  containerWidth.value = width
-  ratio.value = clampRatio(clampSize(keep, width) / width)
+  containerSize.value = size
+  ratio.value = clampRatio(clampSize(keep, size) / size)
   schedulePersist()
 }
 
@@ -181,11 +184,11 @@ function startDrag(event) {
   if (event.button !== 0 || stacked.value || dragging.value) return
   dragging.value = true
   activePointerId = event.pointerId
-  dragStartX = event.clientX
-  dragStartSize = firstSize.value || Math.round(containerWidth.value * ratio.value)
+  dragStartCoordinate = horizontal.value ? event.clientY : event.clientX
+  dragStartSize = firstSize.value || Math.round(containerSize.value * ratio.value)
   previousBodyCursor = document.body.style.cursor
   previousBodyUserSelect = document.body.style.userSelect
-  document.body.style.cursor = 'col-resize'
+  document.body.style.cursor = horizontal.value ? 'row-resize' : 'col-resize'
   document.body.style.userSelect = 'none'
   try {
     handleEl.value?.setPointerCapture(event.pointerId)
@@ -200,9 +203,10 @@ function startDrag(event) {
 function onPointerMove(event) {
   if (!dragging.value) return
   if (activePointerId !== null && event.pointerId !== activePointerId) return
-  const total = containerWidth.value
+  const total = containerSize.value
   if (!total) return
-  const size = clampSize(dragStartSize + (event.clientX - dragStartX))
+  const coordinate = horizontal.value ? event.clientY : event.clientX
+  const size = clampSize(dragStartSize + (coordinate - dragStartCoordinate))
   ratio.value = clampRatio(size / total)
 }
 
@@ -234,14 +238,14 @@ function onLostPointerCapture() {
 
 function onKeydown(event) {
   if (stacked.value) return
-  const total = containerWidth.value
+  const total = containerSize.value
   if (!total) return
   const step = event.shiftKey ? KEY_STEP_BIG : KEY_STEP
   let next = firstSize.value
-  if (event.key === 'ArrowLeft') next -= step
-  else if (event.key === 'ArrowRight') next += step
+  if (event.key === (horizontal.value ? 'ArrowUp' : 'ArrowLeft')) next -= step
+  else if (event.key === (horizontal.value ? 'ArrowDown' : 'ArrowRight')) next += step
   else if (event.key === 'Home') next = total * props.defaultRatio
-  else if (event.key === 'End') next = total - HANDLE_WIDTH - props.minSecond
+  else if (event.key === 'End') next = total - HANDLE_SIZE - props.minSecond
   else return
   event.preventDefault()
   ratio.value = clampRatio(clampSize(next) / total)
@@ -271,7 +275,7 @@ onMounted(() => {
     resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0]
       if (!entry) return
-      setContainerWidth(Math.round(entry.contentRect.width))
+      setContainerSize(Math.round(horizontal.value ? entry.contentRect.height : entry.contentRect.width))
     })
     if (rootEl.value) resizeObserver.observe(rootEl.value)
   } else {
@@ -303,7 +307,7 @@ onBeforeUnmount(() => {
   <div
     ref="rootEl"
     class="split-pane"
-    :class="{ 'is-stacked': stacked, 'is-dragging': dragging }"
+    :class="{ 'is-stacked': stacked, 'is-dragging': dragging, 'is-horizontal': horizontal }"
   >
     <div class="split-pane__pane split-pane__first" :style="firstStyle">
       <slot name="first" />
@@ -314,7 +318,7 @@ onBeforeUnmount(() => {
       ref="handleEl"
       class="split-pane__handle"
       role="separator"
-      aria-orientation="vertical"
+      :aria-orientation="orientation"
       :aria-label="label"
       aria-valuemin="0"
       aria-valuemax="100"
@@ -347,6 +351,10 @@ onBeforeUnmount(() => {
 .split-pane.is-stacked {
   flex-direction: column;
   gap: var(--pbi-gap);
+}
+
+.split-pane.is-horizontal {
+  flex-direction: column;
 }
 
 .split-pane__pane {
@@ -404,5 +412,23 @@ onBeforeUnmount(() => {
 .split-pane.is-dragging .split-pane__handle::before {
   width: 3px;
   background: var(--pbi-accent);
+}
+
+.is-horizontal .split-pane__handle {
+  cursor: row-resize;
+}
+
+.is-horizontal .split-pane__handle::before {
+  inset: 50% 0 auto;
+  width: auto;
+  height: 2px;
+  transform: translateY(-50%);
+  transition: height 0.12s ease, background-color 0.12s ease;
+}
+
+.is-horizontal .split-pane__handle:hover::before,
+.is-horizontal .split-pane__handle:focus-visible::before,
+.is-horizontal.is-dragging .split-pane__handle::before {
+  height: 3px;
 }
 </style>

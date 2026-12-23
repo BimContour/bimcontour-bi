@@ -1,15 +1,19 @@
 import { reactive } from 'vue'
 
 import { api } from '@/api'
+import { apiState } from '@/api/state'
+import { loadBimContourGeometry } from '@/components/bimcontour-viewer/core/load-geometry'
+import { loadTanglScene } from '@/components/tangl-viewer/load-scene'
+import { fmtInt } from '@/utils/format'
 import {
   appState,
+  findSyncSet,
+  isSyntheticModel,
+  reportModelSelection,
+  saveReportDataSnapshot,
   showToast,
   refreshData,
-  refreshCurrentReport,
-  isSyntheticModel,
-  syncTargets,
 } from './app'
-import { fmtInt } from '@/utils/format'
 
 const POLL_INTERVAL = 900
 const SSE_SILENCE_TIMEOUT = 12000
@@ -25,10 +29,7 @@ export const syncState = reactive({
   error: null,
   finishedAt: null,
   transport: null, // 'sse' | 'poll' | null
-  /**
-   * Этап после завершения синхронизации: '' | 'report' — автоматически обновляем
-   * снимок отчёта (пересчёт и перечитывание данных). Панель показывает этот этап.
-   */
+  // '' | 'geometry' | 'report'
   postProcessing: '',
 })
 
@@ -340,184 +341,72 @@ export async function startSync(payload, options = {}) {
   }
 }
 
-/** Итоговый текст о завершённой синхронизации (для общего тоста). */
-function syncResultText(job) {
-  const sets = job?.result?.sets || []
-  const created = sets.filter((set) => !set.skipped)
-  if (created.length) return `Синхронизация завершена: ${fmtInt(created.length)} набор(ов)`
-  if (sets.length) return 'Синхронизация завершена: данные уже были загружены'
-  return 'Синхронизация завершена'
+export function reportDataRefreshBusy() {
+  return appState.dataRefreshing || appState.reportLoading || appState.reportRecalculating
+    || syncState.starting || (syncState.open && ['queued', 'running'].includes(syncState.job?.state))
 }
 
-/**
- * Полный цикл для открытого отчёта: синхронизировать модели отчёта, дождаться
- * завершения и автоматически перевести снимок отчёта на свежие наборы (как ручное
- * «Обновить отчёт»), затем перечитать данные. Пользователю не нужно нажимать
- * «Обновить отчёт» в баннере или «Синхронизировать» на странице «Модели».
- */
-async function syncReportModels({ reportId, targets, source }) {
-  const jobId = await startSync(
-    { source, items: targets },
-    { refreshOnFinish: false, notifyOnFinish: false },
-  )
-  if (!jobId) return null
-  const isCurrentJob = () => syncState.jobId === jobId
-  const clearPostProcessing = () => {
-    if (isCurrentJob()) syncState.postProcessing = ''
-  }
-  try {
-    const job = await waitForSyncJob(jobId)
-    if (job?.state === 'cancelled') return jobId
-    if (!job) {
-      showToast('Не удалось дождаться завершения синхронизации — повторите «Обновить данные»', 'error', 7000)
-      await refreshData()
-      return jobId
-    }
-    if (job.state === 'error') {
-      showToast(job.error?.message || job.message || 'Ошибка синхронизации', 'error', 7000)
-      await refreshData()
-      return jobId
-    }
-    if (job.state !== 'done') {
-      await refreshData()
-      return jobId
-    }
-
-    let reportResult = { ok: false, changed: false }
-    let refreshedReport = false
-    if (appState.reportId === reportId && isCurrentJob()) {
-      syncState.postProcessing = 'report'
-      refreshedReport = true
-      try {
-        reportResult = await refreshCurrentReport({ silent: true })
-        /* Пока шла синхронизация, пользователь мог вручную нажать «Обновить отчёт»
-           (снимок на тот момент ещё старый). Если новые версии остались — обновляем ещё раз. */
-        for (
-          let attempt = 0;
-          attempt < 2 && reportResult?.ok && !reportResult.changed && appState.report?.hasNewerVersions;
-          attempt += 1
-        ) {
-          reportResult = await refreshCurrentReport({ silent: true })
-        }
-      } finally {
-        clearPostProcessing()
-      }
-    }
-    await refreshData()
-
-    /* Страховка от гонки с ручным обновлением: если после перечитывания данных
-       новые версии всё ещё видны — обновляем снимок ещё раз. */
-    if (
-      refreshedReport
-      && isCurrentJob()
-      && appState.reportId === reportId
-      && appState.report?.hasNewerVersions
-    ) {
-      syncState.postProcessing = 'report'
-      try {
-        const retry = await refreshCurrentReport({ silent: true })
-        reportResult = retry?.ok ? retry : { ok: false, changed: false }
-      } finally {
-        clearPostProcessing()
-      }
-      await refreshData()
-    }
-
-    const stillHere = appState.reportId === reportId
-    if (stillHere && reportResult?.ok) {
-      if (isCurrentJob()) closeSync()
-      const base = syncResultText(job)
-      showToast(
-        reportResult.changed
-          ? `${base} · отчёт обновлён до свежих версий моделей`
-          : `${base} · отчёт уже использует свежие версии моделей`,
-        reportResult.changed ? 'success' : 'info',
-        5200,
-      )
-    } else if (!stillHere) {
-      if (isCurrentJob()) closeSync()
-      showToast(syncResultText(job), 'success')
-    }
-    // stillHere && !reportResult.ok: ошибку обновления отчёта уже показал refreshCurrentReport;
-    // панель синхронизации остаётся открытой с результатом задачи.
-    return jobId
-  } finally {
-    clearPostProcessing()
-  }
-}
-
-/**
- * Запуск синхронизации ВСЕХ выбранных моделей одним POST /api/sync (items[]).
- * Уже синхронизированные версии сервер сам пропустит (force=false).
- * Синтетические (демо/mock) наборы не синхронизируются: у них нет источника
- * в Tangl/DWH, поэтому «Обновить данные» для них — только перечитывание данных.
- *
- * В открытом отчёте (`appState.reportId`) функция дожидается завершения задачи и
- * автоматически обновляет снимок отчёта до свежих наборов (см. syncReportModels).
- * Вне отчёта возвращает id задачи сразу; дальнейшее обновление — по событиям задачи.
- *
- * @param {{updateReport?: boolean}} [options] updateReport=false — не трогать снимок отчёта.
- * @returns {Promise<string|null>} id задачи синхронизации или null, если запуска не было.
- */
-export async function syncSelectedModels(options = {}) {
-  const targets = syncTargets()
-  const synthetic = appState.selectedModels.filter((model) => isSyntheticModel(model))
-  if (!targets.length) {
-    if (synthetic.length) {
-      showToast(
-        (synthetic.length === 1
-          ? `Демо-модель «${synthetic[0].modelName || synthetic[0].modelId}»`
-          : `Демо-модели (${synthetic.length})`) +
-          ': синтетические данные, синхронизация не требуется — обновляю отчёт',
-        'info',
-        5200,
-      )
-      return null
-    }
-    showToast('Модели не выбраны: выберите одну или несколько в панели выбора отчёта или на странице «Модели»', 'warn')
-    return null
-  }
-  const skipped = synthetic.length ? ` · демо-моделей пропущено: ${synthetic.length}` : ''
-  showToast(
-    targets.length > 1
-      ? `Запуск синхронизации: ${targets.length} моделей${skipped}`
-      : `Запуск синхронизации: модель${skipped}`,
-    'info',
-    2400,
-  )
-  const source = appState.status?.activeSource || 'tangl'
+export async function refreshReportData() {
   const reportId = appState.reportId
-  if (reportId && options.updateReport !== false) {
-    return syncReportModels({ reportId, targets, source })
+  if (!reportId || reportDataRefreshBusy()) return
+  const source = appState.status?.activeSource || 'tangl'
+  const mode = apiState.mode
+  const selection = reportModelSelection().slice()
+  const realModels = selection.filter((model) => !isSyntheticModel(model))
+  const setsByModel = new Map()
+  let jobId
+  appState.dataRefreshing = true
+  try {
+    if (realModels.length) {
+      jobId = await startSync({
+        source,
+        items: realModels.map(({ modelId }) => ({ modelId })),
+        options: { force: true, refreshCatalog: true },
+      }, { refreshOnFinish: false, notifyOnFinish: false })
+      if (!jobId) return
+      const job = await waitForSyncJob(jobId)
+      if (job?.state === 'cancelled') return
+      if (job?.state !== 'done') {
+        throw new Error(job?.error?.message || 'Загрузка данных из источника не завершилась')
+      }
+      for (const set of job.result?.sets || []) setsByModel.set(set.modelId, set)
+      if (realModels.some((model) => !setsByModel.has(model.modelId))) {
+        throw new Error('Источник вернул данные только для части выбранных моделей')
+      }
+
+      syncState.postProcessing = 'geometry'
+      if (mode === 'live' && source === 'tangl') {
+        const scene = await loadTanglScene([...setsByModel.values()].map(({ versionId }) => versionId))
+        scene.destroy()
+      }
+      if (mode === 'live' && source === 'bimcontour') {
+        for (const { versionId, setId } of setsByModel.values()) {
+          await loadBimContourGeometry(versionId, setId)
+        }
+      }
+    }
+
+    if (apiState.mode !== mode) throw new Error('Подключение к серверу изменилось. Повторите обновление.')
+    const models = selection.map((model) => ({
+      modelId: model.modelId,
+      modelName: model.modelName,
+      setId: setsByModel.get(model.modelId)?.setId ?? model.setId ?? findSyncSet(model.modelId)?.setId,
+    }))
+    if (jobId) syncState.postProcessing = 'report'
+    await saveReportDataSnapshot({ reportId, source, mode, models })
+    showToast('Данные отчёта обновлены', 'success')
+  } catch (error) {
+    showToast(`Не удалось обновить данные отчёта. ${error.message}`, 'error', 8000)
+  } finally {
+    if (jobId && syncState.jobId === jobId) closeSync()
+    appState.dataRefreshing = false
   }
-  return startSync({
-    source,
-    items: targets,
-  })
 }
 
 export function closeSync() {
   stopTransport()
   syncState.open = false
   syncState.postProcessing = ''
-}
-
-export function cancelSync() {
-  const jobId = syncState.jobId
-  stopTransport()
-  let cancelledJob = null
-  if (jobId) {
-    cancelledJob = {
-      ...(syncState.job || {}),
-      jobId,
-      state: 'cancelled',
-      message: 'Ожидание остановлено в интерфейсе',
-    }
-    syncState.job = cancelledJob
-  }
-  syncState.open = false
-  syncState.postProcessing = ''
-  if (jobId) settleWaiters(jobId, cancelledJob)
 }
 
 /** Открыть панель с уже известной задачей (например, из истории). */

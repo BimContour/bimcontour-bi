@@ -2,23 +2,23 @@
 // Power BI report pages by the binding contract `.tmp/detail-pages-contract.md`.
 //
 // Data sources:
-//   - monolith: enabled report positions (path[2] in the 3 monolith article groups) +
-//     report_matches; volume is raw `data_json['Pars.Объем']`, armature = volume * rate / 1000.
-//   - facade: all elements of the active sets, DAX port in ./semantic/facade.mjs,
-//     aggregated per (mapping row, building).
+//   - monolith: enabled sheet positions and report_matches. Volume comes from
+//     `data_json['Pars.Объем']` and reinforcement is volume * rate / 1000.
+//   - facade: active model elements grouped by facade mapping row and building.
 //   - doors: enabled report positions and matching doors from the selected model versions.
 //   - premises and comparison: rooms and plans from the selected BIM source.
+//   - facade and premises use assigned positions to filter elements when configured.
 import * as db from './db.mjs';
 import { getPositions } from './positions.mjs';
 import { getActiveReportSets, requireReport } from './reports.mjs';
 import { parseSetIds, round3, compareSort } from './report.mjs';
 import { badRequest, notFound } from './errors.mjs';
 import { createLogger } from './log.mjs';
-import { floorText, modelPlanFloors, planLookup } from './semantic/model-plan-data.mjs';
+import { floorText, indexPlanRows, modelPlanFloors, planLookup } from './semantic/model-plan-data.mjs';
 import { getSnapshotPlanData } from './semantic/snapshot-plan-data.mjs';
 import { getBimContourPlanData, buildBimContourSection } from './semantic/bimcontour-plan.mjs';
 import {
-  buildingsList, rebarRatesList, rebarRateMap, roomColorsList,
+  buildingsList, rebarRateMap, roomColorsList,
   roomColorMap, doorColorMap, roomColor, doorColor, refKey,
 } from './semantic/reference.mjs';
 import {
@@ -373,8 +373,14 @@ function selectValue(select, key) {
   return String(select[key]);
 }
 
-function positionsForPage(reportId, page) {
-  const positions = getPositions(reportId).filter((position) => position && position.enabled !== false);
+function positionsForPage(reportId, page, { includeDisabled = false } = {}) {
+  const all = getPositions(reportId).filter(Boolean);
+  const assigned = all.filter((position) => position.sheet === page);
+  if (assigned.length) return assigned.filter((position) => includeDisabled || position.enabled !== false);
+  if (page !== 'monolith' && page !== 'doors') return null;
+  const positions = all.filter((position) => (
+    (includeDisabled || position.enabled !== false) && (!position.sheet || position.sheet === 'general')
+  ));
   if (page === 'monolith') {
     return positions.filter((position) => MONOLITH_GROUPS.has(trimText(position.path?.[2])));
   }
@@ -383,7 +389,6 @@ function positionsForPage(reportId, page) {
       DOORS_GROUPS.has(trimText(position.path?.[2])) && trimText(position.unit) === 'шт'
     ));
   }
-  return [];
 }
 
 function positionLookup(positions) {
@@ -393,6 +398,23 @@ function positionLookup(positions) {
     if (position.typeId) map.set(String(position.typeId), position);
   }
   return map;
+}
+
+function pageElementFilter(reportId, page, sets) {
+  const positions = positionsForPage(reportId, page);
+  if (positions === null) return () => true;
+  const matched = new Set();
+  if (positions.length && sets.length) {
+    const positionIds = [...positionLookup(positions).keys()];
+    const setIds = sets.map((set) => set.set_id);
+    const rows = db.getDb().prepare(`
+      SELECT DISTINCT set_id, guid FROM report_matches
+      WHERE report_id = ? AND set_id IN (${placeholders(setIds.length)})
+        AND (position_id IN (SELECT value FROM json_each(?)) OR type_id IN (SELECT value FROM json_each(?)))
+    `).all(Number(reportId), ...setIds, JSON.stringify(positionIds), JSON.stringify(positionIds));
+    for (const row of rows) matched.add(elementKey(row.set_id, row.guid));
+  }
+  return (row) => matched.has(elementKey(row.setId, row.guid));
 }
 
 // ===========================================================================
@@ -429,6 +451,7 @@ function collectMonolithRecords({ reportId, sets, positions }) {
       group: trimText(position.path?.[1] ?? position.group) || EMPTY_LABEL,
       floor: floorKey(row.floor),
       article: trimText(position.name) || EMPTY_LABEL,
+      positionId: position.id,
       volume,
       articleSort: position.sort || [],
     });
@@ -436,30 +459,25 @@ function collectMonolithRecords({ reportId, sets, positions }) {
   return out;
 }
 
-function rateLookup() {
-  const map = new Map();
-  for (const row of rebarRatesList()) {
-    const article = trimText(row?.article);
-    if (!article) continue;
-    const rate = row?.rate === null || row?.rate === undefined || row?.rate === ''
-      ? null
-      : Number(row.rate);
-    map.set(article, Number.isFinite(rate) ? rate : null);
-  }
-  return map;
-}
-
-function buildMonolithPage({ reportId, sets, setIdsParam }) {
+function buildMonolithPage({ reportId, sets, rebarRates }) {
   const started = Date.now();
   const order = makeBuildingOrder();
-  const rates = rebarRatesList()
-    .map((row) => ({
-      article: trimText(row?.article),
-      color: row?.color ?? null,
-      rate: row?.rate === null || row?.rate === undefined || row?.rate === '' ? null : Number(row.rate),
-    }))
-    .filter((row) => row.article);
-  const positions = positionsForPage(reportId, 'monolith');
+  const allPositions = positionsForPage(reportId, 'monolith', { includeDisabled: true });
+  const positions = allPositions.filter((position) => position.enabled !== false);
+  const defaults = rebarRateMap();
+  const rates = allPositions.map((position) => {
+    const article = trimText(position.name) || EMPTY_LABEL;
+    const fallback = defaults.get(article);
+    return {
+      positionId: position.id,
+      code: position.code,
+      article,
+      path: (position.path || []).slice(0, 3).map(trimText).filter(Boolean),
+      enabled: position.enabled !== false,
+      color: fallback?.color ?? null,
+      rate: Object.hasOwn(rebarRates, position.id) ? rebarRates[position.id] : (fallback?.rate ?? null),
+    };
+  });
   const warnings = [];
   const payload = {
     page: 'monolith',
@@ -477,7 +495,6 @@ function buildMonolithPage({ reportId, sets, setIdsParam }) {
     },
     warnings,
   };
-  if (!rates.length) warnings.push('Справочник rebar-rates.json не загружен — арматура не рассчитана');
   if (!sets.length) {
     warnings.push('Нет активных наборов');
     payload.meta.elapsedMs = Date.now() - started;
@@ -489,11 +506,11 @@ function buildMonolithPage({ reportId, sets, setIdsParam }) {
   }
 
   const records = collectMonolithRecords({ reportId, sets, positions });
-  const rateMap = rateLookup();
+  const rateMap = new Map(rates.map(({ positionId, rate }) => [positionId, rate]));
 
   const leafMap = new Map();
   for (const record of records) {
-    const key = [record.building, record.group, record.floor, record.article].join('\u0001');
+    const key = [record.building, record.group, record.floor, record.positionId].join('\u0001');
     let leaf = leafMap.get(key);
     if (!leaf) {
       leaf = {
@@ -501,6 +518,7 @@ function buildMonolithPage({ reportId, sets, setIdsParam }) {
         group: record.group,
         floor: record.floor,
         article: record.article,
+        positionId: record.positionId,
         articleSort: record.articleSort,
         volume: 0,
         elements: new Set(),
@@ -549,8 +567,8 @@ function buildMonolithPage({ reportId, sets, setIdsParam }) {
           compareSort({ sort: a.articleSort }, { sort: b.articleSort }) || a.article.localeCompare(b.article, 'ru')
         ));
         for (const leaf of leaves) {
-          const rate = rateMap.has(leaf.article) ? rateMap.get(leaf.article) : null;
-          const armature = rate === null ? null : (leaf.volume * rate) / 1000;
+          const rate = rateMap.get(leaf.positionId) ?? null;
+          const armature = rate === null ? null : (leaf.volume / 1000) * rate;
           floorNode.children.push({
             level: 3,
             kind: 'article',
@@ -558,7 +576,7 @@ function buildMonolithPage({ reportId, sets, setIdsParam }) {
             rate,
             rawValues: { volume: leaf.volume, armature },
             children: [],
-            select: { building, group: groupLabel, floor, article: leaf.article },
+            select: { building, group: groupLabel, floor, article: leaf.article, positionId: leaf.positionId },
           });
         }
         groupNode.children.push(floorNode);
@@ -615,12 +633,14 @@ function monolithElements({ reportId, sets, select }) {
   const fGroup = selectValue(select, 'group');
   const fFloor = selectValue(select, 'floor');
   const fArticle = selectValue(select, 'article');
+  const fPosition = selectValue(select, 'positionId');
   const picked = new Map();
   for (const record of records) {
     if (fBuilding !== null && record.building !== fBuilding) continue;
     if (fGroup !== null && record.group !== fGroup) continue;
     if (fFloor !== null && record.floor !== floorKey(fFloor)) continue;
     if (fArticle !== null && record.article !== fArticle) continue;
+    if (fPosition !== null && record.positionId !== fPosition) continue;
     const key = elementKey(record.setId, record.guid);
     if (!picked.has(key)) {
       picked.set(key, {
@@ -800,10 +820,11 @@ function buildFacadePage({ reportId, sets }) {
   const setWarn = facadeSetWarnings(sets, index);
   warnings.push(...setWarn.warnings);
   missingFields = setWarn.missingFields;
+  const records = index.records.filter(pageElementFilter(reportId, 'facade', sets));
 
   // Агрегация по (mapping row, building): суммы ОснПок1/2/3.
   const leafMap = new Map();
-  for (const record of index.records) {
+  for (const record of records) {
     for (const contrib of record.contribs) {
       const row = mapping.byKey.get(contrib.key);
       if (!row) continue;
@@ -913,7 +934,7 @@ function buildFacadePage({ reportId, sets }) {
   };
   const keys = new Set([...leaves.values()].map((leaf) => leaf.row.key));
   payload.meta = {
-    elements: index.records.length,
+    elements: records.length,
     lvl3Elements: index.lvl3Elements,
     unmappedElements: index.unmappedElements,
     scanned: index.scanned,
@@ -926,13 +947,13 @@ function buildFacadePage({ reportId, sets }) {
     elapsedMs: Date.now() - started,
   };
   log.info('страница «Фасад» собрана', {
-    reportId, sets: sets.length, mapped: index.records.length, rows: payload.meta.rows,
+    reportId, sets: sets.length, mapped: records.length, rows: payload.meta.rows,
     osn1: payload.totals.osn1, elapsedMs: payload.meta.elapsedMs,
   });
   return payload;
 }
 
-function facadeElements({ sets, select }) {
+function facadeElements({ reportId, sets, select }) {
   if (!sets.length) return { items: [], total: 0, select };
   let keysFilter = null;
   if (select.keys !== undefined && select.keys !== null) {
@@ -942,7 +963,7 @@ function facadeElements({ sets, select }) {
   const fBuilding = selectValue(select, 'building');
   const index = getFacadeIndex(sets.map((set) => set.set_id));
   const picked = new Map();
-  for (const record of index.records) {
+  for (const record of index.records.filter(pageElementFilter(reportId, 'facade', sets))) {
     if (fBuilding !== null && record.building !== fBuilding) continue;
     if (keysFilter && !record.contribs.some((contrib) => keysFilter.has(contrib.key))) continue;
     const key = elementKey(record.setId, record.guid);
@@ -1223,7 +1244,9 @@ function buildPremisesPage({ reportId, sets, modelData }) {
   const started = Date.now();
   const order = makeBuildingOrder();
   const warnings = [...modelData.warnings];
-  const legend = planLegend(modelData.rooms);
+  const matchesPosition = pageElementFilter(reportId, 'premises', sets);
+  const rooms = modelData.rooms.filter(matchesPosition);
+  const legend = planLegend(rooms);
   const payload = {
     page: 'premises',
     title: PAGES.premises.title,
@@ -1254,7 +1277,7 @@ function buildPremisesPage({ reportId, sets, modelData }) {
   const colorMap = roomColorMap();
   const rows = [];
   const idSeen = new Set();
-  for (const room of modelData.rooms) {
+  for (const room of rooms) {
     const building = buildingLabel(room.building);
     const floor = room.floor === null || room.floor === undefined || room.floor === '' ? EMPTY_LABEL : room.floor;
     let id = `room:${room.elementId || [building, floor, room.number, room.name].join('|')}`;
@@ -1286,11 +1309,14 @@ function buildPremisesPage({ reportId, sets, modelData }) {
   ));
 
   const totalArea = sumNullable(rows.map((row) => row.area));
-  const floors = modelPlanFloors(modelData, order.compare, compareFloorLabels);
+  const planData = rooms.length === modelData.rooms.length ? modelData : indexPlanRows(
+    modelData.rows.filter((row) => row.category !== 'Помещение' || matchesPosition(row)), warnings,
+  );
+  const floors = modelPlanFloors(planData, order.compare, compareFloorLabels);
   payload.rows = rows;
   payload.buildings = [...new Set(rows.map((row) => row.building))].sort((a, b) => order.compare(a, b));
   payload.floors = floors;
-  payload.footprints = roomFootprints(modelData.rooms);
+  payload.footprints = roomFootprints(rooms);
   payload.totals = { area: totalArea === null ? null : round3(totalArea) };
   payload.meta = {
     rooms: rows.length,
@@ -1306,16 +1332,18 @@ function buildPremisesPage({ reportId, sets, modelData }) {
   return payload;
 }
 
-function premisesElements({ sets, select, modelData }) {
+function premisesElements({ reportId, sets, select, modelData, page = 'premises' }) {
   if (!sets.length) return { items: [], total: 0, select };
   if (!modelData.available) return { items: [], total: 0, select };
   const fBuilding = selectValue(select, 'building');
   const fFloor = selectValue(select, 'floor');
   const fNumber = selectValue(select, 'number');
+  const matchesPosition = page === 'premises' ? pageElementFilter(reportId, page, sets) : () => true;
   const items = modelData.rooms.filter((room) => (
     (fBuilding === null || room.building === fBuilding)
     && (fFloor === null || floorKey(room.floor) === floorKey(fFloor))
     && (fNumber === null || room.number === fNumber)
+    && matchesPosition(room)
   )).map(modelElementRef);
   return { items, total: items.length, select };
 }
@@ -1504,10 +1532,10 @@ function withPlanData({ reportId, sets, source }, compute) {
 
 export function getSemanticPage({ reportId, page, setIds, source = db.metaGet('active_source', 'tangl') } = {}) {
   const id = Number(reportId);
-  requireReport(id);
+  const report = requireReport(id);
   const pageId = requirePageId(page);
   const sets = getActiveSets(id, setIds, source);
-  if (pageId === 'monolith') return buildMonolithPage({ reportId: id, sets, setIdsParam: setIds });
+  if (pageId === 'monolith') return buildMonolithPage({ reportId: id, sets, rebarRates: report.settings.rebarRates });
   if (pageId === 'facade') return buildFacadePage({ reportId: id, sets });
   const compute = pageId === 'doors' ? buildDoorsPage : pageId === 'comparison' ? buildComparisonPage : buildPremisesPage;
   return withPlanData({ reportId: id, sets, source }, compute);
@@ -1520,9 +1548,9 @@ export function getSemanticPageElements({ reportId, page, setIds, select, source
   const parsedSelect = parseSelect(select);
   const sets = getActiveSets(id, setIds, source);
   if (pageId === 'monolith') return monolithElements({ reportId: id, sets, select: parsedSelect });
-  if (pageId === 'facade') return facadeElements({ sets, select: parsedSelect });
+  if (pageId === 'facade') return facadeElements({ reportId: id, sets, select: parsedSelect });
   const compute = pageId === 'doors' ? doorsElements : premisesElements;
-  return withPlanData({ reportId: id, sets, source }, (params) => compute({ ...params, select: parsedSelect }));
+  return withPlanData({ reportId: id, sets, source }, (params) => compute({ ...params, page: pageId, select: parsedSelect }));
 }
 
 export function getSemanticPagePlan({ reportId, page, building, floor, setIds, source = db.metaGet('active_source', 'tangl') } = {}) {

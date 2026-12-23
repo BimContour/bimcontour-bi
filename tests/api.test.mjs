@@ -35,6 +35,11 @@ async function waitForHealth(baseUrl, child) {
 
 test('HTTP API starts on neutral demo data without Tangl credentials', async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimcontour-bi-api-'));
+  const webDist = path.join(tempDir, 'dist');
+  const indexHtml = '<!doctype html><title>BimContour BI</title>';
+  fs.mkdirSync(path.join(webDist, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(webDist, 'index.html'), indexHtml);
+  fs.writeFileSync(path.join(webDist, 'assets', 'current.js'), 'export {};');
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let stderr = '';
@@ -46,6 +51,7 @@ test('HTTP API starts on neutral demo data without Tangl credentials', async (t)
       HOST: '127.0.0.1',
       BIMCONTOUR_DATA_DIR: tempDir,
       TANGL_CFG_PATH: path.join(tempDir, 'missing-token.cfg'),
+      WEB_DIST: webDist,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -63,6 +69,20 @@ test('HTTP API starts on neutral demo data without Tangl credentials', async (t)
   });
 
   await waitForHealth(base, child);
+
+  const page = await fetch(`${base}/reports/1`);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  assert.equal(await page.text(), indexHtml);
+
+  const currentAsset = await fetch(`${base}/assets/current.js`);
+  assert.equal(currentAsset.status, 200);
+  assert.match(currentAsset.headers.get('content-type'), /javascript/);
+  assert.equal(await currentAsset.text(), 'export {};');
+
+  const missingAsset = await fetch(`${base}/assets/previous.js`, { method: 'HEAD' });
+  assert.equal(missingAsset.status, 404);
+  assert.equal(missingAsset.headers.get('cache-control'), 'no-cache');
 
   const getJson = async (pathname, options) => {
     const response = await fetch(`${base}/api${pathname}`, options);
@@ -114,6 +134,15 @@ test('HTTP API starts on neutral demo data without Tangl credentials', async (t)
   });
   assert.equal(sourceSwitch.response.status, 409);
   assert.equal(sourceSwitch.body.error.code, 'dwh_not_available');
+
+  const createSheet = (preset) => getJson('/reports/1/sheets', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preset }),
+  });
+  assert.equal((await createSheet('facade')).body.error.code, 'sheet_exists');
+  assert.equal((await getJson('/reports/1/sheets/facade', { method: 'DELETE' })).response.status, 200);
+  const restored = await createSheet('facade');
+  assert.equal(restored.response.status, 200);
+  assert.equal(restored.body.sheet.id, 'facade');
 
   // Startup may emit a non-fatal warning about an empty model catalog in a fresh DB.
   assert.ok(!/uncaughtException|FAILED TO START/i.test(stderr), stderr.slice(0, 1200));

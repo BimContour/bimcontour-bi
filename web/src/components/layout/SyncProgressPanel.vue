@@ -1,8 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 
-import { refreshData, showToast } from '@/stores/app'
-import { closeSync, cancelSync, syncState } from '@/stores/sync'
+import { closeSync, syncState } from '@/stores/sync'
 import { fmtInt, fmtPercent, itemStateLabel, jobStateLabel, stageLabel } from '@/utils/format'
 import Icon from '@/components/common/Icon.vue'
 import ProgressBar from '@/components/common/ProgressBar.vue'
@@ -12,8 +11,10 @@ const props = defineProps({
 })
 
 const job = computed(() => syncState.job)
-/** После синхронизации автоматически обновляется снимок отчёта — это ещё «идёт работа». */
-const postProcessing = computed(() => syncState.postProcessing === 'report')
+const postProcessing = computed(() => Boolean(syncState.postProcessing))
+const postProcessingLabel = computed(() =>
+  syncState.postProcessing === 'geometry' ? 'Загрузка геометрии' : 'Обновление отчёта',
+)
 const active = computed(() =>
   ['queued', 'running'].includes(job.value?.state) || postProcessing.value,
 )
@@ -32,7 +33,7 @@ const badgeClass = computed(() => {
   )
 })
 const badgeLabel = computed(() =>
-  postProcessing.value ? 'Обновление отчёта' : jobStateLabel(job.value?.state),
+  postProcessing.value ? postProcessingLabel.value : jobStateLabel(job.value?.state),
 )
 const totalModels = computed(
   () => job.value?.progress?.total ?? job.value?.items?.length ?? 0,
@@ -53,7 +54,7 @@ const modelsProgressLabel = computed(() => {
 const footerHint = computed(() => {
   if (syncState.error) return 'Задача не запущена'
   if (syncState.starting) return 'Отправка запроса на сервер…'
-  if (postProcessing.value) return 'Обновляю снимок отчёта до свежих версий…'
+  if (postProcessing.value) return postProcessingLabel.value
   if (active.value) return `${stageLabel(job.value?.stage)} · ${fmtPercent(percent.value)}`
   if (job.value?.state === 'done') {
     return `Завершено в ${formatTime(job.value.finishedAt)}`
@@ -88,15 +89,6 @@ function itemDotClass(item) {
   }
 }
 
-function refreshAndClose() {
-  refreshData()
-  closeSync()
-}
-
-function onClose() {
-  closeSync()
-  if (syncState.error) showToast(syncState.error, 'error')
-}
 </script>
 
 <template>
@@ -107,7 +99,7 @@ function onClose() {
       <span v-if="job" class="pbi-badge" :class="badgeClass">{{ badgeLabel }}</span>
       <span v-else-if="syncState.starting" class="pbi-spinner pbi-spinner--sm" />
       <span class="pbi-card__spacer" />
-      <button type="button" class="pbi-btn pbi-btn--icon pbi-btn--sm" title="Свернуть панель" @click="onClose">
+      <button type="button" class="pbi-btn pbi-btn--icon pbi-btn--sm" title="Свернуть панель" @click="closeSync">
         <Icon name="close" :size="12" />
       </button>
     </header>
@@ -125,7 +117,7 @@ function onClose() {
 
       <template v-else-if="job">
         <div class="sync-panel__progress-row">
-          <span class="sync-panel__stage">{{ postProcessing ? 'Обновление отчёта' : job.state === 'done' ? 'Готово' : stageLabel(job.stage) }}</span>
+          <span class="sync-panel__stage">{{ postProcessing ? postProcessingLabel : job.state === 'done' ? 'Готово' : stageLabel(job.stage) }}</span>
           <span v-if="modelsProgressLabel" class="sync-panel__models">{{ modelsProgressLabel }}</span>
           <span class="sync-panel__percent num">{{ fmtPercent(percent) }}</span>
         </div>
@@ -172,18 +164,7 @@ function onClose() {
 
     <footer class="sync-panel__footer">
       <span class="grow ellipsis">{{ footerHint }}</span>
-      <button
-        v-if="job && ['done', 'error', 'cancelled'].includes(job.state)"
-        type="button"
-        class="pbi-btn pbi-btn--sm"
-        :disabled="postProcessing"
-        @click="refreshAndClose"
-      >
-        <span v-if="postProcessing" class="pbi-spinner pbi-spinner--sm" />
-        <Icon v-else name="refresh" :size="11" />
-        {{ postProcessing ? 'Обновление отчёта…' : 'Обновить данные' }}
-      </button>
-      <button v-else type="button" class="pbi-btn pbi-btn--sm" @click="cancelSync">
+      <button type="button" class="pbi-btn pbi-btn--sm" @click="closeSync">
         Свернуть
       </button>
     </footer>

@@ -16,6 +16,7 @@ import Icon from '@/components/common/Icon.vue'
 
 const emit = defineEmits(['close'])
 const newName = ref('')
+const preset = ref('')
 const busy = ref(false)
 const error = ref('')
 const editing = reactive({})
@@ -30,6 +31,14 @@ const counts = computed(() => {
   for (const sheet of appState.report?.sheets || []) map.set(sheet.id, sheet.positionsCount)
   return map
 })
+const pagePresets = [
+  { id: 'monolith', name: 'Монолит' },
+  { id: 'facade', name: 'Фасад' },
+  { id: 'doors', name: 'Двери' },
+  { id: 'premises', name: 'Помещения' },
+]
+const availablePresets = computed(() => pagePresets.filter((page) => !sheets.value.some((sheet) => sheet.id === page.id)))
+const selectedPreset = computed(() => availablePresets.value.find((page) => page.id === preset.value))
 
 function valueOf(sheet) {
   return editing[sheet.id] ?? sheet.name
@@ -64,14 +73,15 @@ async function onRename(sheet) {
 
 async function onCreate() {
   const name = newName.value.trim()
-  if (busy.value || !name) return
+  if (busy.value || (!name && !selectedPreset.value)) return
   busy.value = true
   error.value = ''
   try {
-    const sheet = await createReportSheet(name)
+    const sheet = await createReportSheet(name || undefined, selectedPreset.value?.id)
     if (sheet) {
       setPositionsSheetFilter(sheet.id)
       newName.value = ''
+      preset.value = ''
     }
   } catch (e) {
     error.value = e.message || 'Не удалось создать лист'
@@ -160,17 +170,22 @@ async function onDelete(sheet) {
         </div>
 
         <div class="sheet-modal__create">
+          <select v-if="availablePresets.length" v-model="preset" class="pbi-input" aria-label="Тип нового листа" :disabled="busy">
+            <option value="">Пользовательский лист</option>
+            <option v-for="page in availablePresets" :key="page.id" :value="page.id">{{ page.name }}</option>
+          </select>
           <input
             v-model="newName"
             class="pbi-input"
-            placeholder="Название нового листа"
+            :placeholder="selectedPreset?.name || 'Название нового листа'"
+            aria-label="Название нового листа"
             :disabled="busy"
             @keydown.enter="onCreate"
           />
           <button
             type="button"
             class="pbi-btn pbi-btn--primary pbi-btn--sm"
-            :disabled="busy || !newName.trim()"
+            :disabled="busy || (!newName.trim() && !selectedPreset)"
             @click="onCreate"
           >
             <span v-if="busy" class="pbi-spinner pbi-spinner--sm pbi-spinner--light" />
