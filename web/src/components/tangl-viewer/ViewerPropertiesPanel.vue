@@ -29,6 +29,8 @@ const props = defineProps({
   error: { type: String, default: '' },
   index: { type: Number, default: 0 },
   total: { type: Number, default: 0 },
+  /** Panel inside a separate block: fills it, without its own width or resize edge. */
+  embedded: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['close', 'prev', 'next', 'retry'])
@@ -164,7 +166,7 @@ function currentWidth() {
 
 const effectiveWidth = computed(() => (width.value === null ? null : clampWidth(width.value)))
 const panelStyle = computed(() => (
-  effectiveWidth.value === null
+  props.embedded || effectiveWidth.value === null
     ? null
     : {
         width: `${effectiveWidth.value}px`,
@@ -298,11 +300,12 @@ onBeforeUnmount(() => {
   <aside
     ref="panelEl"
     class="props-panel"
-    :class="{ 'is-resizing': dragging }"
+    :class="{ 'is-resizing': dragging, 'is-embedded': embedded }"
     :style="panelStyle"
     aria-label="Свойства элемента"
   >
     <div
+      v-if="!embedded"
       ref="handleEl"
       class="props-panel__resizer"
       role="separator"
@@ -351,11 +354,12 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="props-panel__close"
-        title="Закрыть свойства элемента"
-        aria-label="Закрыть свойства элемента"
+        :title="embedded ? 'Свернуть блок свойств к ближайшей границе экрана' : 'Закрыть свойства элемента'"
+        :aria-label="embedded ? 'Свернуть свойства элемента' : 'Закрыть свойства элемента'"
+        data-collapsible-trigger
         @click="emit('close')"
       >
-        <ViewerIcon name="close" :size="14" />
+        <ViewerIcon :name="embedded ? 'chevron-right' : 'close'" :size="14" />
       </button>
     </header>
 
@@ -467,6 +471,14 @@ onBeforeUnmount(() => {
   /* v2.2: шрифт панели на 1px крупнее прежнего (11 → 12) */
   font-size: 12px;
   box-sizing: border-box;
+}
+
+.props-panel.is-embedded {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  border-left: 0;
 }
 
 /* Кромка для изменения ширины: узкая полоса поверх левой границы панели. */

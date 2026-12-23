@@ -80,9 +80,9 @@ export const DETAIL_COLUMNS = {
 
 /**
  * @param {'monolith'|'facade'|'doors'|'premises'|'comparison'} page
- * @param {{ onLoaded?: (data: object|null) => void }} [options]
+ * @param {{ onLoaded?: (data: object|null) => void, loadWithoutSets?: boolean }} [options]
  */
-export function useDetailPage(page, { onLoaded } = {}) {
+export function useDetailPage(page, { onLoaded, loadWithoutSets = false } = {}) {
   const data = ref(null)
   const loading = ref(false)
   const error = ref('')
@@ -142,7 +142,7 @@ export function useDetailPage(page, { onLoaded } = {}) {
       return
     }
     // Нет выбранных/загруженных наборов — как на «Общем»: пустой лист без запроса.
-    if (!ids) {
+    if (!ids && !loadWithoutSets) {
       requestSeq += 1
       inFlightKey = ''
       inFlightVersion = ''
@@ -184,7 +184,7 @@ export function useDetailPage(page, { onLoaded } = {}) {
     loading.value = true
     error.value = ''
     try {
-      const result = await api.reportPage({ reportId: rid, page, setIds: ids })
+      const result = await api.reportPage({ reportId: rid, page, setIds: ids || 'none' })
       if (seq !== requestSeq || reportId.value !== rid) return
       /* dataVersion/наборы сменились, пока шёл запрос: ответ устарел — не показываем и
          не кэшируем его под новой версией (свежую загрузку запустит watch reloadKey). */

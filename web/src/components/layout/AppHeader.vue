@@ -2,8 +2,7 @@
 import { computed } from 'vue'
 
 import { apiState } from '@/api/state'
-import { appState, loadModels, navigate, refreshData } from '@/stores/app'
-import { syncSelectedModels, syncState } from '@/stores/sync'
+import { appState, navigate } from '@/stores/app'
 import Icon from '@/components/common/Icon.vue'
 import SourceSwitch from './SourceSwitch.vue'
 import TokenChip from './TokenChip.vue'
@@ -27,66 +26,6 @@ const nativeHint = computed(() => {
   const info = appState.status?.sources?.bimcontour || {}
   return `BimContour: ${info.models ?? 0} моделей, ${info.versions ?? 0} версий, ${info.elements ?? 0} элементов. Выгрузка — плагином BimContour BI в Revit.`
 })
-/**
- * Идёт любая работа с данными: синхронизация (в т.ч. запущенная с листа/вьюера),
- * автоматическое обновление снимка отчёта после неё или ручное «Обновить отчёт».
- * Пока busy — кнопка «Обновить данные» заблокирована, чтобы не запустить второй цикл.
- */
-const syncing = computed(() => {
-  if (appState.reportRefreshing) return true
-  if (!syncState.open) return false
-  if (syncState.starting || syncState.postProcessing === 'report') return true
-  return ['queued', 'running'].includes(syncState.job?.state)
-})
-/** Общий цикл «Обновить данные» из шапки (каталог → синхронизация → снимок). */
-const refreshing = computed(() => appState.dataRefreshing)
-const selectedCount = computed(() => appState.selectedModels.length)
-const refreshDisabled = computed(() => refreshing.value || syncState.starting || syncing.value)
-const refreshLabel = computed(() => {
-  if (refreshing.value) return 'Обновление…'
-  return selectedCount.value > 1 ? `Обновить данные (${selectedCount.value})` : 'Обновить данные'
-})
-const refreshTitle = computed(() => {
-  if (appState.reportRefreshing) return 'Обновляю данные отчёта до свежих версий'
-  if (syncing.value) return 'Синхронизация выбранных моделей уже идёт'
-  if (refreshing.value) {
-    return appState.reportId
-      ? 'Синхронизирую модели отчёта и обновляю его данные'
-      : 'Перечитываю данные и запускаю синхронизацию'
-  }
-  if (selectedCount.value) {
-    return appState.reportId
-      ? `Синхронизировать модели отчёта (${selectedCount.value}) и обновить отчёт до свежих версий`
-      : `Синхронизировать выбранные модели (${selectedCount.value}) и перечитать данные всех экранов`
-  }
-  return 'Перечитать данные: каталог моделей, наборы, список отчётов и открытый отчёт'
-})
-
-async function onRefreshData() {
-  if (refreshDisabled.value) return
-  appState.dataRefreshing = true
-  try {
-    // Одна кнопка на всё. Сначала каталог: синхронизация без versionId берёт
-    // последнюю версию из model_versions, поэтому каталог должен быть свежим.
-    await loadModels({ refresh: true })
-    if (appState.reportId) {
-      // Открыт отчёт: синхронизируем его модели и автоматически переводим снимок
-      // на свежие наборы — без ручного «Обновить отчёт» и без страницы «Модели».
-      // syncSelectedModels() в контексте отчёта дожидается задачи, обновляет снимок
-      // и перечитывает данные; jobId === null — синхронизация не запускалась
-      // (нет моделей / только демо-наборы), тогда просто перечитываем данные.
-      const jobId = selectedCount.value ? await syncSelectedModels() : null
-      if (!jobId) await refreshData()
-    } else {
-      const reload = refreshData()
-      if (selectedCount.value) await syncSelectedModels()
-      await reload
-    }
-  } finally {
-    appState.dataRefreshing = false
-  }
-}
-
 /* --- навигация: реестр отчётов и открытый отчёт --- */
 function goReports() {
   navigate('/reports')
@@ -160,17 +99,6 @@ function goModels() {
         <Icon name="database" :size="13" />
         <span>Локальное хранилище</span>
       </span>
-      <button
-        type="button"
-        class="pbi-btn pbi-btn--primary app-header__refresh"
-        :disabled="refreshDisabled"
-        :title="refreshTitle"
-        @click="onRefreshData"
-      >
-        <span v-if="refreshing || syncing" class="pbi-spinner pbi-spinner--sm pbi-spinner--light" />
-        <Icon v-else name="refresh" :size="14" />
-        <span class="app-header__refresh-label">{{ refreshLabel }}</span>
-      </button>
     </div>
   </header>
 </template>
@@ -365,25 +293,9 @@ function goModels() {
   height: 18px;
 }
 
-.app-header__refresh {
-  height: 30px;
-  /* Счётчик выбранных моделей меняет текст кнопки — резервируем ширину,
-     чтобы переключение моделей не дёргало контролы шапки. */
-  min-width: 180px;
-  justify-content: center;
-}
-
 @media (max-width: 1480px) {
   .app-brand__sub {
     display: none;
-  }
-  .app-header__refresh-label {
-    display: none;
-  }
-  .app-header__refresh {
-    width: 30px;
-    min-width: 30px;
-    padding: 0;
   }
 }
 

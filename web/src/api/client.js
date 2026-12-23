@@ -321,10 +321,10 @@ export const api = {
       `/reports/${encodeURIComponent(reportId)}/data-sources/product-explication`,
       { method: 'DELETE', timeout: 60000 },
     ),
-  reportSheetCreate: (reportId, name) =>
+  reportSheetCreate: (reportId, name, preset) =>
     request(`/reports/${encodeURIComponent(reportId)}/sheets`, {
       method: 'POST',
-      body: { name },
+      body: { name, preset },
       timeout: 60000,
     }),
   reportSheetRename: (reportId, sheetId, name) =>
@@ -350,10 +350,10 @@ export const api = {
       body: {},
       timeout: 600000,
     }),
-  reportRefresh: (reportId) =>
+  reportRefresh: (reportId, body = {}) =>
     request(`/reports/${encodeURIComponent(reportId)}/refresh`, {
       method: 'POST',
-      body: {},
+      body,
       timeout: 600000,
     }),
   reportVersions: (reportId) =>

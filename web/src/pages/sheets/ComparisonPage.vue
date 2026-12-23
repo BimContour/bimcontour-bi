@@ -1,11 +1,12 @@
 <script setup>
 /**
- * Лист «Сопоставление помещений»: сверка площадей помещений BIM-модели
- * и экспликации продукта (Excel). Сверху на всю ширину — таблица
- * «Сверка помещений» с фильтрами в заголовках (включая «Результат проверки»);
- * снизу в одну строку — сводка «Сравнение назначений» и SVG-план помещений.
- * Клик по строке сверки подсвечивает помещение на плане (и переключает
- * корпус/этаж), клик по помещению плана находит строку в таблице.
+ * "Premises comparison" sheet: compares BIM room areas with the product
+ * explication (Excel). The full-width "Premises comparison" table with header
+ * filters (including "Check result") sits above; the "Purpose comparison"
+ * summary and the SVG room plan sit side by side below. Clicking a comparison
+ * row highlights the room on the plan (and selects its building/floor), while
+ * clicking a room on the plan finds its table row. Walls and doors can also be
+ * selected on the plan.
  */
 import { computed, ref, watch } from 'vue'
 
@@ -17,12 +18,13 @@ import SheetHeader from '@/components/semantic/SheetHeader.vue'
 import {
   normalizeFloor,
   modelElementKey,
+  planItemInfo,
   premiseFloors,
   uniqueBuildings,
 } from '@/components/semantic/planUtils'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RowsSplitPane from '@/components/common/RowsSplitPane.vue'
-import LinkedSheetViewer from './LinkedSheetViewer.vue'
+import ReportViewerSlot from '@/components/general/ReportViewerSlot.vue'
 import { useLinkedSelection } from './useLinkedSelection'
 
 const {
@@ -77,7 +79,6 @@ function onRowSelect(row) {
 
 function onPlanSelect(item) {
   if (!item) return clearSelection()
-  if (String(item.category || '') !== 'Помещение') return
   const key = modelElementKey(item)
   if (!key) return
   if (keys.value.length === 1 && keys.value[0] === key) return clearSelection()
@@ -92,7 +93,7 @@ function onViewerSelect(items) {
   const matchingElement = row?.elements?.find((element) => picked.has(modelElementKey(element)))
   showFloor(items[0].floor ? items[0] : matchingElement)
   if (row) tableRef.value?.resetAll?.()
-  setLinkedSelection(items, row?.nameBim)
+  setLinkedSelection(items, row?.nameBim || planItemInfo(items[0]))
 }
 
 watch([planBuilding, planFloor], () => {
@@ -185,16 +186,16 @@ const emptyText = computed(() => {
                 v-model:floor="planFloor"
                 :legend="pageLegend"
                 :selected-keys="keys"
-                :selectable-categories="['Помещение']"
+                :selectable-categories="['Помещение', 'Дверь', 'Стена']"
                 title="План помещений"
                 @select="onPlanSelect"
               />
             </section>
           </template>
           <template #second>
-            <section class="pbi-card comparison-page__plan sheet-viewer">
-              <LinkedSheetViewer :footprints="data?.footprints" @select="onViewerSelect" />
-            </section>
+            <div class="comparison-page__plan sheet-viewer">
+              <ReportViewerSlot :footprints="data?.footprints" linked @select="onViewerSelect" />
+            </div>
           </template>
         </RowsSplitPane>
       </div>
@@ -249,9 +250,14 @@ const emptyText = computed(() => {
 }
 
 .comparison-page__plan {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.comparison-page__plan.sheet-viewer {
+  display: flex;
 }
 
 @media (max-width: 1100px), (max-height: 640px) {

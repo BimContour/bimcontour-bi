@@ -19,7 +19,7 @@ const nativeTitle = computed(() => {
 })
 
 function choose(source) {
-  if (source === active.value) return
+  if (source === active.value || appState.dataRefreshing) return
   if (source === 'bimcontour' && !nativeAvailable.value) return
   setSource(source)
 }
@@ -31,6 +31,7 @@ function choose(source) {
       type="button"
       class="source-switch__item"
       :class="{ 'is-active': active === 'tangl' }"
+      :disabled="appState.dataRefreshing"
       title="Tangl Cloud — основной источник (Platform API)"
       @click="choose('tangl')"
     >
@@ -42,7 +43,7 @@ function choose(source) {
       type="button"
       class="source-switch__item"
       :class="{ 'is-active': active === 'bimcontour' }"
-      :disabled="!nativeAvailable"
+      :disabled="!nativeAvailable || appState.dataRefreshing"
       :title="nativeTitle"
       @click="choose('bimcontour')"
     >

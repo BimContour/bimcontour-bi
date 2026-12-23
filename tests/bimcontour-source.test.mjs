@@ -184,7 +184,7 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
     }),
     row('11111111-1111-4111-8111-111111111105', 5, {
       Name: 'Демо-прочий элемент', Category: 'Обобщенные модели',
-      [descriptionField]: 'DEMO_Неизвестный тип', 'Pars.Объем': '9',
+      [descriptionField]: 'Мокрый фасад', 'Pars.Объем': '9', 'Pars.Площадь': '10',
       'Pars.KS_Описание': 'Учебный неопознанный элемент', [buildingField]: 'Корпус A', [floorField]: '3',
     }),
     row('11111111-1111-4111-8111-111111111106', 6, {
@@ -210,6 +210,12 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   ].includes(key)))];
   const storage = await startFakeStorage(rows, fields);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimcontour-bi-native-http-'));
+  const refDir = path.join(tempDir, 'ref');
+  fs.mkdirSync(refDir);
+  fs.writeFileSync(path.join(refDir, 'facade-mapping.json'), JSON.stringify({
+    rows: [{ KEY_FASADE: '1', 'Статья затрат (табула)': 'Демо фасад',
+      'Уровень 2_ФАСАД': 'Устройство мокрого фасада', 'Уровень 3_ФАСАД': 'Устройство мокрого фасада' }],
+  }));
   const legacyDir = path.join(tempDir, 'reports', '1', 'revit-csv');
   fs.mkdirSync(legacyDir, { recursive: true });
   fs.writeFileSync(path.join(legacyDir, 'legacy.csv'), [
@@ -499,6 +505,103 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   // Unknown native version: storage 404 becomes BI 404 (not a fake 500).
   const unknownGeometry = await call('/viewer/bimcontour/geometry?versionId=bcv-missing');
   assert.equal(unknownGeometry.status, 404);
+
+  const { body: { positions } } = await call('/reports/1/positions?withStats=0');
+  const slab = positions.find((position) => position.id === 'demo-01-01-01');
+  const door = positions.find((position) => position.conditions?.children?.some((condition) => condition.value === 'DEMO_Дверной блок'));
+  slab.sheet = 'monolith';
+  slab.path = ['Конструктив выше нуля', 'Монолитные работы выше отметки 0', 'Перекрытия', slab.name];
+  door.sheet = 'doors';
+  positions.push({
+    ...slab, id: 'future-slab', code: 'FUTURE-SLAB', typeId: 'future-slab',
+    path: ['СМР ниже нуля', 'Монолитные работы ниже 0', 'Перекрытия', slab.name], enabled: false,
+  });
+  positions.push({
+    ...slab, id: 'room-selection', code: 'ROOM-SELECTION', typeId: 'room-selection',
+    name: 'Учебное помещение', sheet: 'premises', unit: 'шт', formula: '1',
+    conditions: { op: 'and', children: [{ field: 'Name', operator: 'eq', value: rows[5].Name }] },
+  });
+  const facadeBase = await call('/reports/1/pages/facade');
+  assert.equal(facadeBase.body.meta.mappingRows, 1);
+  assert.equal(facadeBase.body.meta.rows, 1);
+  const facadePosition = {
+    ...slab, id: 'facade-selection', code: 'FACADE-SELECTION', typeId: 'facade-selection',
+    name: 'Учебный фасад', sheet: 'facade',
+    conditions: { op: 'and', children: [{ field: 'Name', operator: 'eq', value: rows[4].Name }] },
+  };
+  positions.push(facadePosition);
+  const save = () => call('/reports/1/positions', { method: 'PUT', body: { positions } });
+  const saved = await save();
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const monolith = (await call('/reports/1/pages/monolith')).body;
+  assert.equal(monolith.meta.positions, 1);
+  assert.equal(monolith.totals.armature, 1.25);
+  assert.ok(monolith.rates.some(({ positionId, enabled }) => positionId === 'future-slab' && !enabled));
+  const sameNamedRates = monolith.rates.filter(({ article }) => article === slab.name);
+  assert.equal(sameNamedRates.length, 2);
+  assert.deepEqual(sameNamedRates.find(({ positionId }) => positionId === slab.id)?.path, slab.path.slice(0, 3));
+  assert.equal(sameNamedRates.find(({ code }) => code === 'FUTURE-SLAB')?.path[0], 'СМР ниже нуля');
+  const emptyMonolith = (await call('/reports/1/pages/monolith?setIds=none')).body;
+  assert.equal(emptyMonolith.activeSets.length, 0);
+  assert.deepEqual(emptyMonolith.rates, monolith.rates);
+  const saveRates = (rebarRates) => call('/reports/1', { method: 'PUT', body: { settings: { rebarRates } } });
+  assert.equal((await saveRates({ [slab.id]: -1 })).status, 400);
+  const updatedRates = await saveRates({ [slab.id]: 160, 'future-slab': 140 });
+  assert.equal(updatedRates.status, 200);
+  const rerated = (await call('/reports/1/pages/monolith')).body;
+  assert.notEqual(rerated.meta.dataVersion, monolith.meta.dataVersion);
+  assert.equal(rerated.meta.dataVersion, updatedRates.body.dataVersion);
+  assert.equal(rerated.totals.armature, 2);
+  assert.equal((await saveRates({ [slab.id]: 0 })).body.report.settings.rebarRates['future-slab'], 140);
+  assert.equal((await call('/reports/1/pages/monolith')).body.totals.armature, 0);
+  assert.equal((await saveRates({ [slab.id]: null })).status, 200);
+  assert.equal((await call('/reports/1/pages/monolith')).body.totals.armature, null);
+  assert.equal((await call('/reports/1/pages/doors')).body.meta.positions, 1);
+  assert.deepEqual((await call('/reports/1/pages/premises')).body.rows.map(({ number }) => number), ['201']);
+  assert.equal((await call('/reports/1/pages/premises/elements')).body.total, 1);
+  assert.equal((await call('/reports/1/pages/facade/elements')).body.total, 1);
+  positions.at(-2).enabled = false;
+  facadePosition.enabled = false;
+  assert.equal((await save()).status, 200);
+  assert.deepEqual((await call('/reports/1/pages/premises')).body.rows, []);
+  assert.equal((await call('/reports/1/pages/premises/elements')).body.total, 0);
+  assert.equal((await call('/reports/1/pages/facade')).body.meta.rows, 0);
+  assert.equal((await call('/reports/1/pages/facade/elements')).body.total, 0);
+
+  const tableRequestsBeforeRefresh = storage.tableRequests.length;
+  const refreshSync = await call('/sync', {
+    method: 'POST',
+    body: { source: 'bimcontour', items: [{ modelId: storage.modelId }], options: { force: true } },
+  });
+  assert.equal(refreshSync.status, 200);
+  let refreshedJob;
+  for (let i = 0; i < 200; i += 1) {
+    refreshedJob = (await call(`/sync/jobs/${refreshSync.body.jobId}`)).body;
+    if (['done', 'error'].includes(refreshedJob.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.equal(refreshedJob.state, 'done');
+  const [refreshedSet] = refreshedJob.result.sets;
+  assert.equal(refreshedSet.modelId, storage.modelId);
+  assert.equal(refreshedSet.versionId, storage.versionId);
+  assert.notEqual(refreshedSet.setId, setId);
+  assert.ok(storage.tableRequests.length > tableRequestsBeforeRefresh);
+
+  const reportSetIds = async () => (await call('/reports/1')).body.sets.map((item) => item.set_id);
+  const saveSnapshot = (models) => call('/reports/1/refresh', {
+    method: 'POST', body: { source: 'bimcontour', models },
+  });
+  assert.deepEqual(await reportSetIds(), [setId]);
+  assert.equal((await saveSnapshot([{ modelId: storage.modelId, setId: 9999 }])).status, 409);
+  assert.deepEqual(await reportSetIds(), [setId]);
+  const committedSnapshot = await saveSnapshot([{ modelId: storage.modelId, setId: refreshedSet.setId }]);
+  assert.equal(committedSnapshot.status, 200, JSON.stringify(committedSnapshot.body));
+  assert.equal(committedSnapshot.body.report.needsRecalc, false);
+  assert.deepEqual(await reportSetIds(), [refreshedSet.setId]);
+  assert.equal((await saveSnapshot([{ modelId: storage.modelId, setId }])).status, 200);
+  assert.deepEqual(await reportSetIds(), [setId]);
+  assert.equal((await saveSnapshot([])).status, 200);
+  assert.deepEqual(await reportSetIds(), []);
 
   assert.ok(!/uncaughtException|FAILED TO START/i.test(stderr), stderr.slice(0, 1500));
 });

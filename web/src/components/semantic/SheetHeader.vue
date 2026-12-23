@@ -80,7 +80,7 @@ const setsTitle = computed(() =>
           v-for="name in unsyncedNames"
           :key="name"
           class="page-titlebar__unsynced"
-          :title="'Модель не загружена: ' + name + '. Нажмите «Обновить данные» в шапке, чтобы синхронизировать выбранные модели.'"
+          :title="'Модель не загружена: ' + name + '. Нажмите «Обновить данные» рядом со списком моделей.'"
         >
           не загружено: {{ name }}
         </span>

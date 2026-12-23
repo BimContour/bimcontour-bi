@@ -12,6 +12,9 @@ import { isItemSelected } from './core/geometry.js'
 const props = defineProps({
   /** Geometry items from BimContour Storage (meshes and/or bounds boxes, metres). */
   items: { type: Array, default: () => [] },
+  footprints: { type: Array, default: () => [] },
+  visibleKeys: { type: Set, default: null },
+  active: { type: Boolean, default: true },
   versionIds: { type: Array, default: () => [] },
   /** Selected elements: [{ modelVersionId?, elNum?, guid? }]. */
   selection: { type: Array, default: () => [] },
@@ -122,16 +125,22 @@ onMounted(() => {
     },
     onMeasurePosition: (position) => { distancePosition.value = position },
   })
+  scene.setActive(props.active)
+  scene.setVisibleKeys(props.visibleKeys)
   scene.setItems(props.items)
+  scene.setFootprints(props.footprints)
   applySelection(props.selection)
 })
 
-watch(() => props.items, (items) => {
+watch([() => props.items, () => props.footprints, () => props.visibleKeys], ([items, footprints, keys], previous) => {
   if (!scene) return
-  scene.setItems(Array.isArray(items) ? items : [])
+  if (keys !== previous[2]) scene.setVisibleKeys(keys)
+  if (footprints !== previous[1]) scene.setFootprints(footprints)
+  if (items !== previous[0]) scene.setItems(items)
   applySelection(props.selection)
 })
 
+watch(() => props.active, (active) => scene?.setActive(active), { flush: 'post' })
 watch(() => props.selection, (selection) => applySelection(selection), { deep: true })
 
 onBeforeUnmount(() => {
@@ -146,7 +155,7 @@ defineExpose({ fit, focusSelection })
   <div class="bc-viewer" @keydown.esc="measuring && toggleRuler()">
     <div ref="host" class="bc-viewer__canvas" :class="{ 'is-measuring': measuring }" />
     <div class="bc-viewer__tools" role="toolbar" aria-label="Инструменты 3D-вьюера">
-      <button type="button" class="pbi-btn pbi-btn--sm" :aria-pressed="measuring" :disabled="!items.length"
+      <button type="button" class="pbi-btn pbi-btn--sm" :aria-pressed="measuring" :disabled="!items.length && !footprints.length"
         title="Измерить расстояние" aria-label="Линейка" @click="toggleRuler">
         <Icon name="ruler" :size="16" />
       </button>

@@ -17,13 +17,14 @@ import FloorPlan from '@/components/semantic/FloorPlan.vue'
 import SheetHeader from '@/components/semantic/SheetHeader.vue'
 import {
   modelElementKey,
+  planItemInfo,
   treeFloors,
   uniqueBuildings,
 } from '@/components/semantic/planUtils'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RowsSplitPane from '@/components/common/RowsSplitPane.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
-import LinkedSheetViewer from './LinkedSheetViewer.vue'
+import ReportViewerSlot from '@/components/general/ReportViewerSlot.vue'
 import { useLinkedSelection } from './useLinkedSelection'
 
 const SPLIT_KEY = 'bimcontour:reports:split-doors'
@@ -94,8 +95,10 @@ function focusRow(row) {
 }
 
 function onPlanSelect(item) {
-  if (!item || (keys.value.length === 1 && keys.value[0] === modelElementKey(item))) return clearFocus()
-  if (item.category === 'Дверь') onViewerSelect([item])
+  if (!item) return clearFocus()
+  const key = modelElementKey(item)
+  if (key && keys.value.length === 1 && keys.value[0] === key) return clearFocus()
+  onViewerSelect([item])
 }
 
 function onViewerSelect(items) {
@@ -108,7 +111,7 @@ function onViewerSelect(items) {
     planFloor.value = scope.floor
     if (selectedBuilding.value && selectedBuilding.value !== scope.building) selectedBuilding.value = ''
   }
-  setLinkedSelection(items, match?.node.label)
+  setLinkedSelection(items, match?.node.label || planItemInfo(items[0]))
 }
 
 watch(setIdsKey, clearFocus)
@@ -221,16 +224,16 @@ function onBuildingSelect(value) {
                   v-model:floor="planFloor"
                   :legend="pageLegend"
                   :selected-keys="keys"
-                  :selectable-categories="['Дверь']"
+                  :selectable-categories="['Дверь', 'Стена']"
                   title="План дверей"
                   @select="onPlanSelect"
                 />
               </section>
             </template>
             <template #second>
-              <section class="pbi-card doors-page__viewer sheet-viewer">
-                <LinkedSheetViewer :building="selectedBuilding" @select="onViewerSelect" />
-              </section>
+              <div class="doors-page__viewer sheet-viewer">
+                <ReportViewerSlot :building="selectedBuilding" linked @select="onViewerSelect" />
+              </div>
             </template>
           </RowsSplitPane>
         </div>
@@ -271,8 +274,13 @@ function onBuildingSelect(value) {
 .doors-page__plan,
 .doors-page__viewer {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.doors-page__viewer {
+  display: flex;
 }
 
 @media (max-width: 1100px), (max-height: 640px) {

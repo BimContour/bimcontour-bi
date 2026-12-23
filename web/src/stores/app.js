@@ -1,4 +1,4 @@
-import { nextTick, reactive, watch } from 'vue'
+import { reactive, watch } from 'vue'
 
 import { api, apiState, probeBackend, startApiWatchdog } from '@/api'
 import { fmtInt } from '@/utils/format'
@@ -248,6 +248,8 @@ function emptyGeneral() {
 }
 
 const initialRoute = readHashRoute()
+const storedModelsSortKey = fromStorage(LS.modelsSortKey, '')
+const initialModelsSortKey = storedModelsSortKey === 'synced' ? '' : storedModelsSortKey
 
 export const appState = reactive({
   route: initialRoute.path,
@@ -276,10 +278,10 @@ export const appState = reactive({
   reportSets: [],
   /** версия данных текущего отчёта: dataVersion из GET /api/reports/:id (ключ клиентского кэша) */
   reportDataVersion: '',
+  reportRefreshRevision: 0,
   reportLoading: false,
   reportError: null,
   reportRecalculating: false,
-  reportRefreshing: false,
   /** Идёт общий цикл «Обновить данные» (каталог → синхронизация → снимок отчёта). */
   dataRefreshing: false,
 
@@ -312,8 +314,8 @@ export const appState = reactive({
   modelsError: null,
   modelsRefreshing: false,
   /** серверная сортировка списка моделей: ключ + направление ('' = порядок API) */
-  modelsSortKey: fromStorage(LS.modelsSortKey, ''),
-  modelsSortDir: fromStorage(LS.modelsSortDir, ''),
+  modelsSortKey: initialModelsSortKey,
+  modelsSortDir: initialModelsSortKey ? fromStorage(LS.modelsSortDir, '') : '',
 
   /* отчёт «Общее» */
   general: null,
@@ -435,15 +437,16 @@ export function isTanglViewerSet(set) {
 /** Модель выбора относится к синтетическому набору — синхронизировать её нечего. */
 export function isSyntheticModel(model) {
   if (!model?.modelId) return false
+  if (appState.reportId && model.setId) return isSyntheticSet(model)
   const snapshot = model.setId ? findSyncSetById(model.setId) : null
   return isSyntheticSet(snapshot) || isSyntheticSet(findSyncSet(model.modelId))
 }
 
 /** Модели из выбора, для которых уже есть синхронизированный набор. */
 export function selectedSyncedModels() {
+  if (appState.reportId) return appState.selectedModels
   const result = []
   for (const model of appState.selectedModels) {
-    // В отчёте model.setId — снимок конкретной версии, не «самый свежий» набор.
     const set = model.setId ? findSyncSetById(model.setId) : findSyncSet(model.modelId)
     if (!set) continue
     result.push({
@@ -463,6 +466,7 @@ export function selectedSyncedModels() {
 
 /** Модели из выбора, которые ещё не загружены. */
 export function selectedUnsyncedModels() {
+  if (appState.reportId) return reportModelSelection().filter((model) => !model.setId)
   return appState.selectedModels
     .filter((model) => !(model.setId ? findSyncSetById(model.setId) : findSyncSet(model.modelId)))
     .map((model) => ({ ...model }))
@@ -516,19 +520,6 @@ export function viewerSelectionItems() {
   return selectionItemsForViewer()
 }
 
-/** Задача синхронизации для всех выбранных моделей (items[] одного POST /api/sync).
- *  Версия не фиксируется: сервер берёт последнюю из каталога, иначе новая версия
- *  модели никогда не синхронизируется (старый набор уже есть → пропуск).
- *  Синтетические наборы (демо/mock) пропускаются: синхронизировать их не из чего. */
-export function syncTargets() {
-  const targets = []
-  for (const model of appState.selectedModels) {
-    if (isSyntheticModel(model)) continue
-    targets.push({ modelId: model.modelId })
-  }
-  return targets
-}
-
 /** Legacy-поля (первая выбранная / модель в 3D) — для обратной связи строк. */
 function syncLegacyFields() {
   const info = viewerModelInfo()
@@ -552,152 +543,29 @@ export function isModelSelected(modelId) {
   return reportModelSelection().some((model) => String(model.modelId) === String(modelId))
 }
 
-const pendingReportModels = reactive(new Map())
-const reportModelTasks = new Map()
-const reportModelKey = (reportId, source) => `${reportId}:${source}`
+const reportModelDrafts = reactive(new Map())
+const reportModelKey = (reportId, source, mode) => JSON.stringify([reportId, source, mode])
 
 export function reportModelSelection() {
-  return pendingReportModels.get(reportModelKey(appState.reportId, currentSource())) || appState.selectedModels
+  const key = reportModelKey(appState.reportId, currentSource(), apiState.mode)
+  return reportModelDrafts.get(key) || appState.selectedModels
 }
 
-function queueReportModels(models) {
-  const reportId = appState.reportId
-  const source = currentSource()
-  const key = reportModelKey(reportId, source)
-  const date = (model) => Date.parse(model.versionDate || findSyncSet(model.modelId)?.versionDate) || 0
-  pendingReportModels.set(key, [...models].sort((a, b) => date(b) - date(a)))
-  if (reportModelTasks.has(key)) return reportModelTasks.get(key)
-
-  const task = (async () => {
-    // Собираем быстрые клики в один PUT. Пока он выполняется, следующий список
-    // формируется сразу из ожидающего выбора и отправляется после ответа.
-    await new Promise((resolve) => setTimeout(resolve, 120))
-    try {
-      let desired
-      do {
-        desired = pendingReportModels.get(key)
-        await updateReportModels(desired, { reportId, source })
-      } while (pendingReportModels.get(key) !== desired)
-    } finally {
-      pendingReportModels.delete(key)
-      reportModelTasks.delete(key)
-    }
-  })()
-  reportModelTasks.set(key, task)
-  return task
+function stageReportModels(models) {
+  if (appState.dataRefreshing) return
+  const key = reportModelKey(appState.reportId, currentSource(), apiState.mode)
+  if (sameReportModels(models, appState.selectedModels)) reportModelDrafts.delete(key)
+  else reportModelDrafts.set(key, models)
 }
 
-/** Пауза до кадра, чтобы браузер успел отрисовать статус/старые данные до тяжёлой
- *  перерисовки (двойной rAF; таймер страхует от замороженного rAF в фоне). */
-function nextPaint() {
-  return new Promise((resolve) => {
-    let done = false
-    const finish = () => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      resolve()
-    }
-    const timer = setTimeout(finish, 100)
-    requestAnimationFrame(() => requestAnimationFrame(finish))
-  })
+function sameReportModels(selection, saved) {
+  if (selection.length !== saved.length) return false
+  const savedIds = new Set(saved.map((model) => String(model.modelId)))
+  return selection.every((model) => savedIds.has(String(model.modelId)))
 }
 
-/**
- * Сохранить выбор моделей текущего отчёта на сервере. Сервер фиксирует свежие
- * наборы и пересчитывает совпадения, поэтому после ответа обновляем контекст.
- *
- * Загрузка после переключения моделей — асинхронная и по кадрам: пока новые
- * данные едут, на экране остаются старая матрица и 3D-сцена. Затем матрица
- * обновляется, браузер успевает её отрисовать, и только после этого меняется
- * выбор моделей — это запускает перезагрузку сцены вьюера отдельной задачей.
- */
-async function updateReportModels(models, { reportId, source }) {
-  const isCurrent = () => appState.reportId === reportId && currentSource() === source
-  const sheetId = appState.sheetId || DEFAULT_SHEET_ID
-  const building = appState.building || ''
-  if (isCurrent()) {
-    flushReportSettingsSave()
-    appState.reportRecalculating = true
-  }
-  try {
-    let result = await api.reportModels(
-      reportId,
-      models.map((model) => ({ modelId: model.modelId, modelName: model.modelName })),
-      source,
-    )
-    if (!isCurrent()) return true
-    if (result.source && result.source !== source) result = await api.report(reportId)
-    if (!isCurrent()) return true
-
-    const sets = Array.isArray(result.sets) ? result.sets : []
-    const setIds = sets.map((set) => set.set_id).filter((id) => id !== undefined && id !== null)
-
-    /* Сначала подтягиваем новые данные отчёта, не трогая старую матрицу/сцену. */
-    let general = emptyGeneral()
-    let generalError = ''
-    try {
-      if (setIds.length && !isDetailSheet(sheetId)) {
-        general = await api.reportGeneral({
-          reportId,
-          sheet: sheetId,
-          setIds: setIds.join(','),
-          building: building || undefined,
-          includeEmpty: 1,
-        })
-      }
-    } catch (error) {
-      generalError = error.message
-    }
-    if (!isCurrent()) return true
-
-    /* Свежий general сохраняем в клиентский кэш под новой dataVersion и новым
-       составом наборов — следующий вход/перезагрузка будут быстрыми. */
-    if (!generalError && setIds.length && !isDetailSheet(sheetId) && apiState.mode === 'live') {
-      const dataVersion = result?.dataVersion || general?.meta?.dataVersion || ''
-      if (dataVersion) {
-        putCachedReport(
-          generalCacheKey({ reportId, sheetId, setIds, building }),
-          dataVersion,
-          general,
-        )
-      }
-    }
-
-    /* Даём отрисоваться фиксированному статусу «Пересчёт…» поверх старых данных. */
-    await nextPaint()
-    if (!isCurrent()) return true
-
-    clearSelection()
-    closeDrawer()
-    applyReportDetail(result, { applyFilters: false, applyModels: false })
-    if (generalError) {
-      appState.generalError = generalError
-    } else {
-      appState.general = general
-      appState.generalError = null
-      resetSelectionIndex()
-      /* Если ответ PUT /models не принёс dataVersion, берём её из meta general. */
-      if (!appState.reportDataVersion) {
-        const generalVersion = general?.meta?.dataVersion || ''
-        if (generalVersion) appState.reportDataVersion = generalVersion
-      }
-    }
-    /* Матрица отрисована — отдельным кадром запускаем пересоздание 3D-сцены. */
-    await nextTick()
-    await nextPaint()
-    if (!isCurrent()) return true
-    applyReportSelection(sets)
-    if (!generalError) scheduleSelectionIndex()
-    await nextTick()
-
-    return true
-  } catch (error) {
-    showToast(`Не удалось изменить модели отчёта: ${error.message}`, 'error', 7000)
-    return false
-  } finally {
-    if (isCurrent()) appState.reportRecalculating = false
-  }
+export function hasReportModelChanges() {
+  return !sameReportModels(reportModelSelection(), appState.selectedModels)
 }
 
 export function setViewerModel(modelId) {
@@ -741,16 +609,14 @@ export async function toggleModelSelection(model) {
   if (!modelId) return
 
   if (appState.reportId) {
+    if (appState.dataRefreshing) return
     const exists = isModelSelected(modelId)
-    if (!exists && !findSyncSet(modelId)) {
-      showToast('Модель ещё не синхронизирована — загрузите её на странице «Модели»', 'warn', 5000)
-      return
-    }
     const selection = reportModelSelection()
     const next = exists
       ? selection.filter((item) => String(item.modelId) !== String(modelId))
-      : [...selection, { modelId, modelName: model.name || model.modelName || '' }]
-    await queueReportModels(next)
+      : [...selection, appState.selectedModels.find((item) => String(item.modelId) === String(modelId))
+        || { modelId, modelName: model.name || model.modelName || '' }]
+    stageReportModels(next)
     return
   }
 
@@ -822,7 +688,7 @@ export async function selectAllSyncedModels() {
       seen.add(String(set.modelId))
       models.push({ modelId: set.modelId, modelName: set.modelName })
     }
-    await queueReportModels(models)
+    stageReportModels(models)
     return
   }
   appState.selectedModels = activeSyncSets().map((set) => ({
@@ -838,7 +704,7 @@ export async function selectAllSyncedModels() {
 
 export async function clearModelSelection() {
   if (appState.reportId) {
-    await queueReportModels([])
+    stageReportModels([])
     return
   }
   appState.selectedModels = []
@@ -967,6 +833,9 @@ function applyReportSelection(sets) {
     versionIndex: set.version_index,
     versionDate: set.version_date,
     setId: set.set_id,
+    elements: set.elements,
+    syncedAt: set.synced_at,
+    source: set.source,
   }))
   if (!appState.selectedModels.some((model) => String(model.modelId) === String(appState.viewerModelId))) {
     appState.viewerModelId = appState.selectedModels[0]?.modelId || ''
@@ -1103,7 +972,6 @@ export function leaveReport() {
   appState.reportError = null
   appState.reportLoading = false
   appState.reportRecalculating = false
-  appState.reportRefreshing = false
   appState.general = null
   appState.generalError = null
   appState.generalLoading = false
@@ -1376,65 +1244,28 @@ export async function setDovnosCalculationId(calculationId) {
   }
 }
 
-/** Идущее обновление снимка отчёта: { reportId, promise } — общий для всех вызовов. */
-let refreshReportTask = null
+export async function saveReportDataSnapshot({ reportId, source, mode, models }) {
+  if (appState.reportId === reportId) await flushReportSettingsSave()
+  if (apiState.mode !== mode) throw new Error('Подключение к серверу изменилось. Повторите обновление.')
+  const result = await api.reportRefresh(reportId, { source, models })
+  if (apiState.mode !== mode) throw new Error('Подключение к серверу изменилось. Повторите обновление.')
+  reportModelDrafts.delete(reportModelKey(reportId, source, mode))
 
-/**
- * «Обновить отчёт»: перевести снимок на свежие наборы выбранных моделей.
- *
- * Возвращает `{ ok, changed }`; при ошибке `ok=false` (тост об ошибке уже показан).
- * `silent` — не показывать успешный тост (автоматическое обновление после синхронизации
- * показывает общий итоговый тост). Повторный вызов во время идущего обновления ждёт его
- * результат, а не запускает второй POST /refresh и не теряет обновление.
- */
-export async function refreshCurrentReport(options = {}) {
-  const silent = Boolean(options && typeof options === 'object' && options.silent)
-  const reportId = appState.reportId
-  if (!reportId) return { ok: false, changed: false }
-  if (refreshReportTask) {
-    if (refreshReportTask.reportId === reportId) return refreshReportTask.promise
-    // Другой отчёт: дожидаемся старой задачи и начинаем свою.
-    try { await refreshReportTask.promise } catch { /* ошибка уже показана */ }
+  if (appState.reportId === reportId && currentSource() === source) {
+    const detail = result.source && result.source !== source ? await api.report(reportId) : result
+    if (appState.reportId !== reportId || currentSource() !== source) return
+    clearSelection()
+    closeDrawer()
+    applyReportDetail(detail, { applyFilters: false })
+    appState.reportRefreshRevision += 1
+    await loadGeneral({ force: true, silent: true })
   }
-  if (appState.reportId !== reportId) return { ok: false, changed: false }
-  appState.reportRefreshing = true
-  const promise = (async () => {
-    try {
-      const result = await api.reportRefresh(reportId)
-      if (appState.reportId !== reportId) return { ok: false, changed: false }
-      clearSelection()
-      closeDrawer()
-      applyReportDetail(result, { applyFilters: false })
-      await loadGeneral({ force: true })
-      if (!silent) {
-        showToast(
-          result.changed
-            ? 'Отчёт обновлён до свежих версий моделей'
-            : 'Отчёт уже использует свежие версии моделей',
-          result.changed ? 'success' : 'info',
-        )
-      }
-      return { ok: true, changed: Boolean(result.changed) }
-    } catch (error) {
-      showToast(`Не удалось обновить отчёт: ${error.message}`, 'error', 8000)
-      return { ok: false, changed: false, error: error.message }
-    }
-  })()
-  const entry = { reportId, promise }
-  refreshReportTask = entry
-  try {
-    return await promise
-  } finally {
-    if (refreshReportTask === entry) {
-      refreshReportTask = null
-      appState.reportRefreshing = false
-    }
-  }
+  await loadSyncSets()
 }
 
 /** Явный пересчёт совпадений отчёта. */
 export async function recalculateCurrentReport() {
-  if (!appState.reportId || appState.reportRecalculating) return
+  if (!appState.reportId || appState.reportRecalculating || appState.dataRefreshing) return
   const reportId = appState.reportId
   appState.reportRecalculating = true
   try {
@@ -1474,11 +1305,11 @@ export async function switchReportSheet(sheetId, { load = true, force = false, c
 }
 
 /** Создать лист отчёта; новый лист сразу появляется в вертикальной панели. */
-export async function createReportSheet(name) {
+export async function createReportSheet(name, preset) {
   if (!appState.reportId) return null
   const reportId = appState.reportId
   try {
-    const result = await api.reportSheetCreate(reportId, name)
+    const result = await api.reportSheetCreate(reportId, name, preset)
     if (appState.reportId !== reportId) return result.sheet || null
     refreshCurrentReportMeta(result)
     showToast(`Лист «${result.sheet?.name || name}» создан`, 'success')

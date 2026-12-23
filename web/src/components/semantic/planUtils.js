@@ -4,6 +4,9 @@
  */
 import { fmtNumber } from '../../utils/format.js'
 
+/** Plan zoom levels: 100% fits the block, the maximum is 1200%. */
+export const PLAN_ZOOM_LEVELS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
 /** GUID Tangl для связи Revit-плана и таблицы: lower/trim (как в контракте). */
 export function normalizeGuid(value) {
   return String(value ?? '').trim().toLowerCase()

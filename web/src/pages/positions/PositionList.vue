@@ -37,6 +37,12 @@ const sheetFilter = computed({
   get: () => positionsState.sheetFilter,
   set: (value) => setPositionsSheetFilter(value),
 })
+const sheetRuleHint = computed(() => ({
+  monolith: 'Включённые позиции листа определяют статьи монолита и условия отбора элементов.',
+  doors: 'Включённые позиции листа определяют статьи дверей и условия отбора элементов.',
+  facade: 'Условия включённых позиций определяют, какие элементы участвуют в расчёте фасада.',
+  premises: 'Условия включённых позиций определяют, какие помещения входят в ведомость.',
+})[sheetFilter.value])
 
 function matchedCount(position) {
   const preview = previewItemFor(position)
@@ -122,6 +128,7 @@ function onCreate() {
     </div>
 
     <div ref="scrollRef" class="list__scroll">
+      <p v-if="sheetRuleHint" class="list__empty">{{ sheetRuleHint }}</p>
       <p v-if="!sheetTree.length" class="list__empty">
         {{
           positionsState.positions.length

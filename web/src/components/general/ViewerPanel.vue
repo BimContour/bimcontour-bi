@@ -15,10 +15,10 @@ import {
   selectionElNumsForViewer,
   viewerSelectionItems,
 } from '@/stores/app'
-import { syncSelectedModels } from '@/stores/sync'
 import { fmtInt, fmtModelsCount, shortModelName } from '@/utils/format'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
+import CollapsibleBlock from '@/components/common/CollapsibleBlock.vue'
 
 /*
  * Tangl Viewer в карточке «Общего».
@@ -34,6 +34,7 @@ const props = defineProps({
   /** Срез «Корпус»: '' — все корпуса, иначе 3D показывает только элементы этого корпуса. */
   building: { type: String, default: '' },
   linked: { type: Boolean, default: false },
+  active: { type: Boolean, default: true },
 })
 const emit = defineEmits(['element-select'])
 
@@ -44,6 +45,11 @@ const viewerReady = ref(false)
 const viewerError = ref('')
 const viewerElements = ref(0)
 const attempt = ref(0)
+const viewerBlock = ref(null)
+const propsBlock = ref(null)
+const propertiesCollapsed = ref(false)
+/** Target container for teleporting the Tangl properties panel into its own block. */
+const propertiesHost = shallowRef(null)
 
 const syncedModels = computed(() => selectedSyncedModels())
 /** Синтетические (демо/mock) наборы: реальной версии Tangl нет — в 3D их не грузим. */
@@ -171,7 +177,10 @@ async function loadSession() {
 }
 
 watch(
-  () => viewerModels.value.map((model) => model.versionId).join(','),
+  [
+    () => viewerModels.value.map((model) => [model.setId, model.versionId].join(':')).join(','),
+    () => appState.reportRefreshRevision,
+  ],
   () => {
     viewerReady.value = false
     viewerError.value = ''
@@ -215,18 +224,25 @@ function retryViewer() {
   loadSession()
 }
 
-function goModels() {
-  window.location.hash = '#/models'
+function onToggleProperties() {
+  propsBlock.value?.toggle()
 }
 
-async function loadSelectedModels() {
-  await syncSelectedModels()
+function onCollapseProperties() {
+  propsBlock.value?.collapse()
 }
 </script>
 
 <template>
-  <section class="viewer-card">
-    <header class="viewer-card__header">
+  <div class="viewer-workspace">
+    <CollapsibleBlock
+      ref="viewerBlock"
+      class="pbi-card viewer-card viewer-workspace__viewer"
+      title="Tangl Viewer"
+      icon="cube"
+    >
+      <template #default="{ collapse }">
+        <header class="viewer-card__header">
       <Icon name="cube" :size="14" class="viewer-card__icon" />
       <span class="pbi-card__title">Tangl Viewer</span>
       <span v-if="viewerModels.length" class="pbi-badge pbi-badge--accent">
@@ -261,9 +277,20 @@ async function loadSelectedModels() {
       >
         BimContour · без 3D
       </span>
-    </header>
+          <span class="pbi-card__spacer" />
+          <button
+            type="button"
+            class="pbi-btn pbi-btn--xs viewer-card__collapse"
+            data-collapsible-trigger
+            title="Свернуть блок 3D-вьюера к ближайшей границе экрана"
+            aria-label="Свернуть блок 3D-вьюера"
+            @click="collapse"
+          >
+            <Icon name="chevronRight" :size="14" />
+          </button>
+        </header>
 
-    <div v-if="appState.selection.row" class="viewer-card__selection">
+        <div v-if="appState.selection.row" class="viewer-card__selection">
       <Icon name="filter" :size="12" />
       <span class="ellipsis viewer-card__selection-label">
         {{ appState.selection.row.label }}
@@ -276,9 +303,9 @@ async function loadSelectedModels() {
       <button type="button" class="pbi-btn pbi-btn--xs" @click="linked ? onSelect([]) : clearSelection()">
         Снять выделение
       </button>
-    </div>
+        </div>
 
-    <div class="viewer-card__stage">
+        <div class="viewer-card__stage">
       <EmptyState
         v-if="!TanglViewer"
         icon="cube"
@@ -293,9 +320,7 @@ async function loadSelectedModels() {
         icon="layers"
         compact
         title="Модели не выбраны"
-        text="Выберите одну или несколько моделей в панели выбора над таблицей статей — данные попадут в матрицу, а модели откроются в одной 3D-сцене."
-        action-label="Перейти к «Моделям»"
-        @action="goModels"
+        text="Выберите одну или несколько моделей в списке над таблицей и нажмите «Обновить данные»."
       />
 
       <EmptyState
@@ -311,9 +336,7 @@ async function loadSelectedModels() {
         icon="database"
         compact
         title="Выбранные модели не загружены"
-        :text="`Нет синхронизированных данных: ${unsyncedModels.map((model) => shortModelName(model.modelName)).join(', ')}. Загрузите выбранные модели из активного источника — это один запрос на все модели.`"
-        action-label="Загрузить выбранные"
-        @action="loadSelectedModels"
+        :text="`Нет синхронизированных данных: ${unsyncedModels.map((model) => shortModelName(model.modelName)).join(', ')}. Загрузите выбранные модели из активного источника кнопкой «Обновить данные».`"
       />
 
       <EmptyState
@@ -329,6 +352,7 @@ async function loadSelectedModels() {
       <div v-else class="viewer-card__mount">
         <TanglViewer
           :key="`${viewerModels.map((model) => model.versionId).join('_')}:${attempt}`"
+          :active="active"
           :versions="viewerVersions"
           :version-id="primaryModel?.versionId"
           :selection="selectionItems"
@@ -337,11 +361,15 @@ async function loadSelectedModels() {
           :session="session"
           :auto-zoom="false"
           :graphics-settings="reportGraphics"
+          :properties-host="propertiesHost"
+          :properties-collapsed="propertiesCollapsed"
           height="100%"
           @ready="onReady"
           @select="onSelect"
           @error="onError"
           @graphics-change="onGraphicsChange"
+          @toggle-properties="onToggleProperties"
+          @collapse-properties="onCollapseProperties"
         />
         <div v-if="!viewerReady || sessionLoading" class="viewer-card__overlay">
           <span class="pbi-spinner" />
@@ -358,15 +386,69 @@ async function loadSelectedModels() {
           </button>
         </div>
       </div>
-    </div>
-  </section>
+        </div>
+      </template>
+    </CollapsibleBlock>
+
+    <CollapsibleBlock
+      v-if="viewerReady"
+      ref="propsBlock"
+      class="pbi-card viewer-workspace__props"
+      title="Свойства элемента"
+      icon="list"
+      @update:collapsed="propertiesCollapsed = $event"
+    >
+      <template #default>
+        <div ref="propertiesHost" class="viewer-workspace__props-host"></div>
+      </template>
+    </CollapsibleBlock>
+  </div>
 </template>
 
 <style scoped>
+.viewer-workspace {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--pbi-gap);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.viewer-workspace__viewer {
+  flex: 1.35 1 0;
+  min-width: 260px;
+  overflow: hidden;
+}
+
+.viewer-workspace__props {
+  flex: 1 1 0;
+  min-width: 210px;
+  overflow: hidden;
+}
+
+.viewer-workspace__props-host {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.viewer-card__collapse {
+  flex: none;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+}
+
 .viewer-card {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   height: 100%;
 }
 
@@ -408,7 +490,7 @@ async function loadSelectedModels() {
 .viewer-card__stage {
   position: relative;
   flex: 1;
-  min-height: 440px;
+  min-height: 0;
   overflow: hidden;
   background: #f5f4f2;
 }

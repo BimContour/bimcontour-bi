@@ -18,7 +18,7 @@ const currentPage = computed(() => {
   if (appState.page === 'report') return ReportWorkspace
   return ReportsPage
 })
-const showFloatingSync = computed(() => syncState.open && appState.page !== 'models')
+const showFloatingSync = computed(() => syncState.open)
 const toastClass = computed(() => `app-toast--${appState.toast?.type || 'info'}`)
 
 onMounted(() => {

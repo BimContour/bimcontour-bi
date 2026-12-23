@@ -4,12 +4,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '@/api'
 import {
   appState,
-  findSyncSet,
+  clearModelSelection,
+  hasReportModelChanges,
   isModelSelected,
   navigate,
   reportModelSelection,
   toggleModelSelection,
 } from '@/stores/app'
+import { refreshReportData, reportDataRefreshBusy } from '@/stores/sync'
 import { fmtDate, fmtInt, fmtModelsCount, shortModelName } from '@/utils/format'
 import Icon from '@/components/common/Icon.vue'
 
@@ -30,7 +32,8 @@ let requestSeq = 0
 
 const selection = computed(reportModelSelection)
 const selectedCount = computed(() => selection.value.length)
-const syncedCount = computed(() => selection.value.filter((model) => findSyncSet(model.modelId)).length)
+const selectionChanged = computed(hasReportModelChanges)
+const refreshBusy = computed(reportDataRefreshBusy)
 const selectedNames = computed(() =>
   selection.value.map((model) => shortModelName(model.modelName)),
 )
@@ -45,12 +48,14 @@ const triggerName = computed(() => {
   return selectedNames.value.join(', ')
 })
 const triggerMeta = computed(() => {
+  if (selectionChanged.value) return 'Состав изменён · обновите данные'
   if (!selectedCount.value) return 'можно выбрать несколько'
-  return `${fmtModelsCount(selectedCount.value)} · загружено ${syncedCount.value}`
+  return fmtModelsCount(selectedCount.value)
 })
 
-function syncSetOf(model) {
-  return findSyncSet(model?.id)
+function updateData() {
+  open.value = false
+  refreshReportData()
 }
 
 async function load({ reset = true } = {}) {
@@ -142,9 +147,21 @@ onBeforeUnmount(() => {
   <div ref="root" class="model-picker">
     <button
       type="button"
+      class="pbi-btn pbi-btn--primary model-picker__refresh"
+      :disabled="refreshBusy || (!selectedCount && !selectionChanged)"
+      @click="updateData"
+    >
+      <span v-if="appState.dataRefreshing" class="pbi-spinner pbi-spinner--sm pbi-spinner--light" />
+      <Icon v-else name="refresh" :size="13" />
+      {{ appState.dataRefreshing ? 'Обновление…' : 'Обновить данные' }}
+    </button>
+    <button
+      type="button"
       class="model-picker__button"
       :class="{ 'is-open': open }"
       :title="triggerTitle"
+      :disabled="appState.dataRefreshing"
+      :aria-expanded="open"
       @click.stop="toggleOpen"
     >
       <Icon name="layers" :size="14" class="model-picker__icon" />
@@ -165,7 +182,7 @@ onBeforeUnmount(() => {
       <div class="model-picker__search">
         <input
           class="pbi-input pbi-input--search"
-          placeholder="Поиск модели (792)"
+          placeholder="Поиск модели"
           :value="search"
           @input="onSearchInput"
         />
@@ -200,14 +217,6 @@ onBeforeUnmount(() => {
               {{ fmtInt(model.latest?.totalElementsCount) }} эл.
             </span>
           </span>
-          <span
-            v-if="syncSetOf(model)"
-            class="pbi-badge pbi-badge--good"
-            :title="`Синхронизирована: набор №${syncSetOf(model).setId}, ${fmtInt(syncSetOf(model).elements)} элементов`"
-          >
-            набор №{{ syncSetOf(model).setId }}
-          </span>
-          <span v-else class="pbi-badge pbi-badge--muted">не загружена</span>
         </button>
         <button
           v-if="items.length < total"
@@ -223,8 +232,11 @@ onBeforeUnmount(() => {
 
       <div class="model-picker__footer">
         <span class="tiny muted model-picker__summary">
-          Выбрано {{ fmtInt(selectedCount) }} · загружено {{ fmtInt(syncedCount) }}
+          Выбрано {{ fmtInt(selectedCount) }}
         </span>
+        <button v-if="selectedCount" type="button" class="pbi-btn pbi-btn--sm pbi-btn--ghost" @click="clearModelSelection">
+          Снять выбор
+        </button>
         <button type="button" class="pbi-btn pbi-btn--sm pbi-btn--ghost" @click="goModels">
           Все модели →
         </button>
@@ -237,6 +249,16 @@ onBeforeUnmount(() => {
 .model-picker {
   position: relative;
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.model-picker__refresh {
+  min-height: 30px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .model-picker__button {
@@ -245,6 +267,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   /* Ширина фиксирована: переключение моделей не должно дёргать тулбар. */
   width: 320px;
+  min-width: 0;
   height: 30px;
   padding: 0 9px;
   border: 1px solid var(--pbi-border-strong);
@@ -331,10 +354,6 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: flex-start;
   transition: background-color 0.12s ease;
-}
-
-.model-picker__item .pbi-badge {
-  margin-top: 2px;
 }
 
 .model-picker__item-text {

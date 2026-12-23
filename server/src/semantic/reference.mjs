@@ -2,18 +2,26 @@
 // Files are read once per process; the shapes are described in .tmp/detail-pages-contract.md.
 import fs from 'node:fs';
 import path from 'node:path';
-import { SEMANTIC_DIR } from '../config.mjs';
+import { DATA_DIR, SEMANTIC_DIR } from '../config.mjs';
 import { createLogger } from '../log.mjs';
 
 const log = createLogger('semantic-ref');
 const cache = new Map();
 
 /** Load a reference JSON lazily (cached). Returns null on failure. */
-export function getRef(name) {
+export function getRef(name, localPath = null) {
   if (cache.has(name)) return cache.get(name);
   let data = null;
   try {
-    data = JSON.parse(fs.readFileSync(path.join(SEMANTIC_DIR, name), 'utf8'));
+    let text;
+    if (localPath) {
+      try {
+        text = fs.readFileSync(localPath, 'utf8');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    data = JSON.parse(text ?? fs.readFileSync(path.join(SEMANTIC_DIR, name), 'utf8'));
   } catch (error) {
     log.warn('справочник не загружен', { name, dir: SEMANTIC_DIR, error: error.message });
     data = null;
@@ -59,7 +67,8 @@ export function legendList() {
 
 /** Таблица Меппинг_Фасады_Табула (как в Excel): { columns, rows }. */
 export function facadeMappingRaw() {
-  const data = getRef('facade-mapping.json');
+  const name = 'facade-mapping.json';
+  const data = getRef(name, path.join(DATA_DIR, 'ref', name));
   return {
     columns: Array.isArray(data?.columns) ? data.columns : [],
     rows: Array.isArray(data?.rows) ? data.rows : [],

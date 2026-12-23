@@ -13,8 +13,10 @@ import { fmtInt, fmtModelsCount, shortModelName } from '@/utils/format'
 import BimContourViewer from '@/components/bimcontour-viewer/BimContourViewer.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
+import CollapsibleBlock from '@/components/common/CollapsibleBlock.vue'
 import BimContourElementProperties from '@/components/general/BimContourElementProperties.vue'
 import { roomFootprintGeometry } from '@/components/bimcontour-viewer/core/room-footprints'
+import { loadBimContourGeometry } from '@/components/bimcontour-viewer/core/load-geometry'
 
 /*
  * 3D-просмотр второго источника данных. Геометрия (меши или габаритные боксы)
@@ -27,6 +29,7 @@ const props = defineProps({
   building: { type: String, default: '' },
   linked: { type: Boolean, default: false },
   footprints: { type: Array, default: () => [] },
+  active: { type: Boolean, default: true },
 })
 const emit = defineEmits(['element-select'])
 
@@ -60,12 +63,13 @@ const buildingFilterLoading = ref(false)
 const buildingFilterError = ref('')
 let buildingSeq = 0
 
-const sceneItems = computed(() => {
-  if (!props.footprints.length) return geometryItems.value
+const footprintItems = computed(() => {
+  if (!props.footprints.length) return []
   const existing = new Set(geometryItems.value.map((item) => `${item.modelVersionId}:${item.elNum}`))
   const missing = props.footprints.filter((item) => !existing.has(`${item.modelVersionId}:${item.elNum}`))
-  return [...geometryItems.value, ...missing.map(roomFootprintGeometry).filter(Boolean)]
+  return missing.map(roomFootprintGeometry).filter(Boolean)
 })
+const sceneItems = computed(() => [...geometryItems.value, ...footprintItems.value])
 const visibleItems = computed(() => {
   if (!allowedKeys.value) return sceneItems.value
   return sceneItems.value.filter((item) => allowedKeys.value.has(`${item.modelVersionId}:${item.elNum}`))
@@ -102,25 +106,12 @@ async function loadGeometry() {
   let triangles = 0
   try {
     for (const model of models) {
-      let offset = 0
-      let total = null
-      let guard = 0
-      do {
-        const page = await api.bimcontourGeometry({ versionId: model.versionId, offset, limit: 5000 })
-        if (seq !== loadSeq) return
-        const pageItems = Array.isArray(page?.items) ? page.items : []
-        total = Number(page?.total) || 0
-        for (const item of pageItems) {
-          collected.push({ ...item, modelVersionId: model.versionId })
-          triangles += Number(item.triangles) || 0
-        }
-        offset += pageItems.length
-        guard += 1
-        if (!pageItems.length) break
-      } while (offset < total && guard < 1000)
+      const items = await loadBimContourGeometry(model.versionId, model.setId)
       if (seq !== loadSeq) return
-      // Показываем уже загруженные модели, не дожидаясь остальных.
-      geometryItems.value = collected.slice()
+      for (const item of items) {
+        collected.push(item)
+        triangles += Number(item.triangles) || 0
+      }
     }
     if (seq !== loadSeq) return
     geometryItems.value = collected
@@ -175,7 +166,7 @@ async function loadBuildingFilter() {
   }
 }
 
-watch(dataKey, () => {
+watch([dataKey, () => appState.reportRefreshRevision], () => {
   loadGeometry()
 }, { immediate: true })
 
@@ -210,8 +201,14 @@ function goModels() {
 </script>
 
 <template>
-  <section class="bcv-card">
-    <header class="bcv-card__header">
+  <div class="bcv-workspace">
+    <CollapsibleBlock
+      class="pbi-card bcv-card bcv-workspace__viewer"
+      title="BimContour Viewer"
+      icon="cube"
+    >
+      <template #default="{ collapse }">
+        <header class="bcv-card__header">
       <Icon name="cube" :size="14" class="bcv-card__icon" />
       <span class="pbi-card__title">BimContour Viewer</span>
       <span v-if="geometryItems.length" class="pbi-badge pbi-badge--accent">
@@ -247,16 +244,25 @@ function goModels() {
       >
         К выделению
       </button>
-    </header>
+          <button
+            type="button"
+            class="pbi-btn pbi-btn--xs bcv-card__collapse"
+            data-collapsible-trigger
+            title="Свернуть блок 3D-вьюера к ближайшей границе экрана"
+            aria-label="Свернуть блок 3D-вьюера"
+            @click="collapse"
+          >
+            <Icon name="chevronRight" :size="14" />
+          </button>
+        </header>
 
-    <div v-if="selectionCount" class="bcv-card__selection">
+        <div v-if="selectionCount" class="bcv-card__selection">
       <Icon name="filter" :size="12" />
       <span>Выбрано элементов: {{ fmtInt(selectionCount) }}</span>
       <span v-if="loadedTriangles" class="muted">· треугольников: {{ fmtInt(loadedTriangles) }}</span>
-    </div>
+        </div>
 
-    <div class="bcv-card__body">
-      <div class="bcv-card__stage">
+        <div class="bcv-card__stage">
         <EmptyState
           v-if="loading && !geometryItems.length"
           icon="cube"
@@ -289,10 +295,17 @@ function goModels() {
           :title="emptyReason.title"
           :text="emptyReason.text"
         />
-        <div v-else class="bcv-card__mount">
+        <div
+          v-if="nativeModels.length"
+          v-show="visibleItems.length && !error"
+          class="bcv-card__mount"
+        >
           <BimContourViewer
             ref="viewerRef"
-            :items="visibleItems"
+            :items="geometryItems"
+            :footprints="footprintItems"
+            :visible-keys="allowedKeys"
+            :active="active && visibleItems.length > 0 && !error"
             :version-ids="versionIds"
             :selection="selection"
             @select="onSelect"
@@ -303,21 +316,64 @@ function goModels() {
             <span>Догрузка геометрии… {{ nativeModels.map((model) => shortModelName(model.modelName)).join(', ') }}</span>
           </div>
         </div>
-      </div>
-      <BimContourElementProperties
-        class="bcv-card__props"
-        :selection="selection"
-        :fallback-version-id="nativeModels[0]?.versionId || ''"
-      />
-    </div>
-  </section>
+        </div>
+      </template>
+    </CollapsibleBlock>
+
+    <CollapsibleBlock
+      class="pbi-card bcv-card bcv-workspace__props"
+      title="Свойства элемента"
+      icon="list"
+    >
+      <template #default="{ collapse }">
+        <BimContourElementProperties
+          class="bcv-card__props"
+          embedded
+          :selection="selection"
+          :fallback-version-id="nativeModels[0]?.versionId || ''"
+          @collapse="collapse"
+        />
+      </template>
+    </CollapsibleBlock>
+  </div>
 </template>
 
 <style scoped>
+.bcv-workspace {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--pbi-gap);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.bcv-workspace__viewer {
+  flex: 1.35 1 0;
+  min-width: 260px;
+  overflow: hidden;
+}
+
+.bcv-workspace__props {
+  flex: 1 1 0;
+  min-width: 210px;
+  overflow: hidden;
+}
+
+.bcv-card__collapse {
+  flex: none;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+}
+
 .bcv-card {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   height: 100%;
 }
 
@@ -351,20 +407,15 @@ function goModels() {
   position: relative;
   flex: 1;
   min-width: 0;
-  min-height: 440px;
+  min-height: 0;
   overflow: hidden;
   background: #f5f4f2;
 }
 
-.bcv-card__body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
 .bcv-card__props {
-  width: 350px;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
 }
 
 .bcv-card__mount {

@@ -652,7 +652,7 @@ export async function registerRoutes(app) {
   // ---- листы отчёта (страницы «Общее»/«Монолит»/«Фасад»/«Двери»/«Помещения») ----
   app.post('/api/reports/:reportId/sheets', async (req) => {
     const id = reportIdFromRequest(req);
-    const result = createReportSheet(id, req.body?.name);
+    const result = createReportSheet(id, req.body?.name, req.body?.preset);
     const version = rememberReportVersion(id, 'sheets');
     log.info('лист отчёта создан через API', { reportId: id, sheetId: result.sheet.id });
     return { ok: true, sheet: result.sheet, ...getReportDetail(id), version: version?.version || null };
@@ -707,6 +707,18 @@ export async function registerRoutes(app) {
 
   app.post('/api/reports/:reportId/refresh', async (req) => {
     const id = reportIdFromRequest(req);
+    if (Array.isArray(req.body?.models)) {
+      const { source, models } = req.body;
+      if (!['tangl', 'bimcontour', 'dwh'].includes(source)) throw badRequest('bad_source', 'Неизвестный источник данных');
+      return db.getDb().transaction(() => {
+        const result = setReportModels(id, models, source, { exactSets: true });
+        const apply = result.report.report.needsRecalc
+          ? recalculateReport(id, { setIds: result.wasDirty ? null : result.addedSetIds })
+          : null;
+        const version = rememberReportVersion(id, 'refresh');
+        return { ok: true, changed: result.setsChanged, apply, ...getReportDetail(id), version: version?.version || null };
+      })();
+    }
     const refreshed = refreshReportSets(id);
     let apply = null;
     if (refreshed.changed || refreshed.report.report.needsRecalc) {
@@ -981,6 +993,7 @@ export async function registerRoutes(app) {
   // ---- sync --------------------------------------------------------------
   app.post('/api/sync', async (req) => {
     const body = req.body || {};
+    if (body.source === 'tangl' && body.options?.refreshCatalog) await refreshModels();
     const job = await startSync(body);
     return {
       jobId: job.id,
@@ -1253,16 +1266,17 @@ export async function registerRoutes(app) {
     const reportId = reportIdFromRequest(req);
     const q = req.query || {};
     const page = req.params.page;
+    const setIds = q.setIds === 'none' ? [] : q.setIds;
     const source = db.metaGet('active_source', 'tangl');
     const key = `page|${JSON.stringify({
       page: cacheTextKey(page),
-      sets: cacheSetIdsKey(q.setIds),
+      sets: Array.isArray(setIds) ? 'none' : cacheSetIdsKey(setIds),
       source,
     })}`;
     const result = await withReportCache({
       reportId,
       key,
-      compute: () => getSemanticPage({ reportId, page, setIds: q.setIds, source }),
+      compute: () => getSemanticPage({ reportId, page, setIds, source }),
     });
     return {
       ...result.value,

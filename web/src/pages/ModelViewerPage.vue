@@ -8,6 +8,7 @@ import BimContourViewer from '@/components/bimcontour-viewer/BimContourViewer.vu
 import BimContourElementProperties from '@/components/general/BimContourElementProperties.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
+import CollapsibleBlock from '@/components/common/CollapsibleBlock.vue'
 
 /*
  * Просмотр модели BimContour из каталога «Модели»: 3D-сцена (меши из Storage) и
@@ -175,66 +176,93 @@ onMounted(loadVersions)
     />
 
     <div v-else class="model-view__body">
-      <section class="pbi-card model-view__viewer-card">
-        <header class="model-view__viewer-header">
-          <Icon name="cube" :size="14" class="model-view__icon" />
-          <span class="pbi-card__title">BimContour Viewer</span>
-          <span v-if="geometryItems.length" class="pbi-badge pbi-badge--accent">{{ fmtInt(geometryItems.length) }} эл. с геометрией</span>
-          <span v-if="loadingGeometry" class="pbi-badge pbi-badge--muted">{{ progressText || 'загрузка…' }}</span>
-          <span v-if="selection.length" class="pbi-badge pbi-badge--muted">выбрано: {{ fmtInt(selection.length) }}</span>
-          <span class="pbi-card__spacer" />
-          <button type="button" class="pbi-btn pbi-btn--xs" :disabled="!geometryItems.length" title="Вписать модель в окно" @click="fitViewer">
-            Вписать всё
-          </button>
-          <button type="button" class="pbi-btn pbi-btn--xs" :disabled="!geometryItems.length || !selection.length" title="Приблизить к выделенным элементам" @click="focusSelection">
-            К выделению
-          </button>
-        </header>
-        <div class="model-view__stage">
-          <EmptyState
-            v-if="versionsLoading || (loadingGeometry && !geometryItems.length)"
-            icon="cube"
-            compact
-            title="Загрузка 3D-модели…"
-            :text="progressText || 'Читаю каталог версий BimContour Storage.'"
-          />
-          <EmptyState
-            v-else-if="geometryError"
-            icon="warning"
-            compact
-            title="Не удалось загрузить геометрию"
-            :text="geometryError"
-            action-label="Повторить"
-            @action="loadGeometry"
-          />
-          <EmptyState
-            v-else-if="!geometryItems.length"
-            icon="cube"
-            compact
-            :title="emptyTitle"
-            :text="emptyText"
-            action-label="Повторить"
-            @action="loadGeometry"
-          />
-          <template v-else>
-            <BimContourViewer
-              ref="viewerRef"
-              class="model-view__viewer"
-              :items="geometryItems"
-              :version-ids="versionId ? [versionId] : []"
-              :selection="selection"
-              @select="onSelect"
+      <CollapsibleBlock
+        class="pbi-card model-view__viewer-card"
+        title="BimContour Viewer"
+        icon="cube"
+      >
+        <template #default="{ collapse }">
+          <header class="model-view__viewer-header">
+            <Icon name="cube" :size="14" class="model-view__icon" />
+            <span class="pbi-card__title">BimContour Viewer</span>
+            <span v-if="geometryItems.length" class="pbi-badge pbi-badge--accent">{{ fmtInt(geometryItems.length) }} эл. с геометрией</span>
+            <span v-if="loadingGeometry" class="pbi-badge pbi-badge--muted">{{ progressText || 'загрузка…' }}</span>
+            <span v-if="selection.length" class="pbi-badge pbi-badge--muted">выбрано: {{ fmtInt(selection.length) }}</span>
+            <span class="pbi-card__spacer" />
+            <button type="button" class="pbi-btn pbi-btn--xs" :disabled="!geometryItems.length" title="Вписать модель в окно" @click="fitViewer">
+              Вписать всё
+            </button>
+            <button type="button" class="pbi-btn pbi-btn--xs" :disabled="!geometryItems.length || !selection.length" title="Приблизить к выделенным элементам" @click="focusSelection">
+              К выделению
+            </button>
+            <button
+              type="button"
+              class="pbi-btn pbi-btn--xs model-view__collapse"
+              data-collapsible-trigger
+              title="Свернуть блок 3D-вьюера к ближайшей границе экрана"
+              aria-label="Свернуть блок 3D-вьюера"
+              @click="collapse"
+            >
+              <Icon name="chevronRight" :size="14" />
+            </button>
+          </header>
+          <div class="model-view__stage">
+            <EmptyState
+              v-if="versionsLoading || (loadingGeometry && !geometryItems.length)"
+              icon="cube"
+              compact
+              title="Загрузка 3D-модели…"
+              :text="progressText || 'Читаю каталог версий BimContour Storage.'"
             />
-            <div v-if="loadingGeometry" class="model-view__overlay">
-              <span class="pbi-spinner" /> {{ progressText }}
-            </div>
-          </template>
-        </div>
-      </section>
+            <EmptyState
+              v-else-if="geometryError"
+              icon="warning"
+              compact
+              title="Не удалось загрузить геометрию"
+              :text="geometryError"
+              action-label="Повторить"
+              @action="loadGeometry"
+            />
+            <EmptyState
+              v-else-if="!geometryItems.length"
+              icon="cube"
+              compact
+              :title="emptyTitle"
+              :text="emptyText"
+              action-label="Повторить"
+              @action="loadGeometry"
+            />
+            <template v-else>
+              <BimContourViewer
+                ref="viewerRef"
+                class="model-view__viewer"
+                :items="geometryItems"
+                :version-ids="versionId ? [versionId] : []"
+                :selection="selection"
+                @select="onSelect"
+              />
+              <div v-if="loadingGeometry" class="model-view__overlay">
+                <span class="pbi-spinner" /> {{ progressText }}
+              </div>
+            </template>
+          </div>
+        </template>
+      </CollapsibleBlock>
 
-      <section class="pbi-card model-view__props-card">
-        <BimContourElementProperties :selection="selection" :fallback-version-id="versionId" />
-      </section>
+      <CollapsibleBlock
+        class="pbi-card model-view__props-card"
+        title="Свойства элемента"
+        icon="list"
+      >
+        <template #default="{ collapse }">
+          <BimContourElementProperties
+            embedded
+            :selection="selection"
+            :fallback-version-id="versionId"
+            @collapse="collapse"
+          />
+        </template>
+      </CollapsibleBlock>
     </div>
   </div>
 </template>
@@ -324,9 +352,17 @@ onMounted(loadVersions)
 .model-view__viewer-card {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 2.2 1 0;
   min-width: 0;
   min-height: 0;
+}
+
+.model-view__collapse {
+  flex: none;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
 }
 
 .model-view__viewer-header {
@@ -368,7 +404,8 @@ onMounted(loadVersions)
 .model-view__props-card {
   display: flex;
   flex-direction: column;
-  width: 390px;
+  flex: 1 1 0;
+  min-width: 260px;
   min-height: 0;
   overflow: hidden;
   padding: 0;

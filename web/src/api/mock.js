@@ -1111,7 +1111,8 @@ let activeSource = 'tangl'
 
 function mockReportSets(report, source = activeSource) {
   const selection = report.settings.models.filter((model) => !source || (model.source || 'tangl') === source)
-  const result = selection.map((model) => sets.filter((set) => set.source === (model.source || 'tangl') && set.modelId === model.modelId)
+  const result = selection.map((model) => sets.filter((set) => set.source === (model.source || 'tangl') && set.modelId === model.modelId
+    && (model.setId == null || set.setId === model.setId))
     .sort((a, b) => b.versionIndex - a.versionIndex || b.setId - a.setId)[0]).filter(Boolean)
   return clone(result.sort((a, b) => String(b.versionDate).localeCompare(String(a.versionDate)) || b.setId - a.setId))
 }
@@ -1341,7 +1342,7 @@ function advanceJob(job) {
 function finishJob(job) {
   const resultSets = []
   for (const item of job.items) {
-    let existing = sets.find((s) => s.versionId === item.versionId)
+    let existing = sets.find((s) => s.source === job.source && s.versionId === item.versionId)
     if (!existing) {
       const model = modelByName(item.modelName) || allModels()[0]
       existing = {
@@ -1372,6 +1373,7 @@ function finishJob(job) {
     }
     resultSets.push({
       setId: existing.setId,
+      modelId: existing.modelId,
       versionId: existing.versionId,
       modelName: existing.modelName,
       elements: existing.elements,
@@ -1754,7 +1756,7 @@ export const mockApi = {
       })
     }, 40),
 
-  reportSheetCreate: (reportId, name) =>
+  reportSheetCreate: (reportId, name, preset) =>
     respond(() => {
       const report = mockReports.find((item) => String(item.id) === String(reportId))
       if (!report) throw new ApiError({ code: 'report_not_found', message: 'Отчёт не найден', status: 404 })
@@ -1762,13 +1764,20 @@ export const mockApi = {
         report.settings.sheets = clone(MOCK_TYPE_SHEETS[report.type] || MOCK_TYPE_SHEETS.budget)
       }
       if (!report.settings.sheetSettings) report.settings.sheetSettings = mockDefaultSettings(report.type).sheetSettings
-      const clean = String(name || '').trim()
+      const presetIds = ['monolith', 'facade', 'doors', 'premises']
+      const definition = presetIds.includes(preset) ? MOCK_SHEETS.find((sheet) => sheet.id === preset) : null
+      if (preset != null && !definition) throw new ApiError({ code: 'bad_sheet_preset', message: 'Неизвестный тип листа', status: 400 })
+      if (definition && report.settings.sheets.some((sheet) => sheet.id === definition.id)) {
+        throw new ApiError({ code: 'sheet_exists', message: `Лист «${definition.name}» уже существует`, status: 400 })
+      }
+      const clean = String(name ?? definition?.name ?? '').trim()
       if (!clean) throw new ApiError({ code: 'bad_sheet_name', message: 'Название листа не может быть пустым', status: 400 })
       if (report.settings.sheets.some((sheet) => sheet.name.toLowerCase() === clean.toLowerCase())) {
         throw new ApiError({ code: 'sheet_exists', message: `Лист с названием «${clean}» уже существует`, status: 400 })
       }
-      const base = clean.toLowerCase().replace(/[^a-z0-9а-я]+/gi, '-').replace(/^-+|-+$/g, '') || 'sheet'
-      let id = base
+      let base = clean.toLowerCase().replace(/[^a-z0-9а-я]+/gi, '-').replace(/^-+|-+$/g, '') || 'sheet'
+      if (base === 'general' || presetIds.includes(base)) base = `${base}-sheet`
+      let id = definition?.id || base
       let n = 2
       while (report.settings.sheets.some((sheet) => sheet.id === id)) {
         id = `${base}-${n}`
@@ -1846,12 +1855,26 @@ export const mockApi = {
       return { ok: true, apply: null, ...mockReportDetail(report.id) }
     }, 120),
 
-  reportRefresh: (reportId) =>
+  reportRefresh: (reportId, { source = activeSource, models } = {}) =>
     respond(() => {
       const report = mockReports.find((item) => String(item.id) === String(reportId))
       if (!report) throw new ApiError({ code: 'report_not_found', message: 'Отчёт не найден', status: 404 })
+      if (Array.isArray(models)) {
+        const selected = models.map((model) => {
+          const set = sets.find((item) => item.source === source && item.modelId === model.modelId && item.setId === model.setId)
+          if (!set) throw new ApiError({ code: 'model_not_synced', message: 'Нет синхронизированных данных для выбранной модели', status: 409 })
+          return { modelId: set.modelId, modelName: set.modelName, source, setId: set.setId }
+        })
+        report.settings.models = [
+          ...report.settings.models.filter((model) => (model.source || 'tangl') !== source),
+          ...selected,
+        ]
+        report.needsRecalc = false
+        report.recalculatedAt = new Date().toISOString()
+        report.updatedAt = report.recalculatedAt
+      }
       const captured = mockCaptureVersion(report, 'refresh')
-      return { ok: true, changed: false, apply: null, ...mockReportDetail(reportId), version: captured.version }
+      return { ok: true, changed: Array.isArray(models), apply: null, ...mockReportDetail(reportId), version: captured.version }
     }, 120),
 
   /* --- версии отчётов --- */

@@ -8,6 +8,7 @@ import {
   hasBounds,
   isItemSelected,
   itemBounds,
+  selectionKey,
   unionBounds,
 } from './geometry.js'
 
@@ -35,8 +36,10 @@ export class BimContourScene {
     this.levelElevations = []
     this.levelGuides = null
     this.items = []
-    this.pickables = []
+    this.footprints = []
+    this.visibleKeys = null
     this.materials = new Map()
+    this.modelBounds = null
     this.bounds = null
     this.disposed = false
 
@@ -72,6 +75,8 @@ export class BimContourScene {
     this.root = new THREE.Group()
     this.root.name = 'bimcontour-model'
     this.scene.add(this.root)
+    this.footprintRoot = new THREE.Group()
+    this.scene.add(this.footprintRoot)
     this.selectionGroup = new THREE.Group()
     this.selectionGroup.name = 'bimcontour-selection'
     this.scene.add(this.selectionGroup)
@@ -102,12 +107,18 @@ export class BimContourScene {
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(container)
     this.resize()
-    this.renderer.setAnimationLoop(() => {
+    this.draw = () => {
       if (this.disposed) return
       this.controls.update()
       this.renderer.render(this.scene, this.camera)
       this.updateMeasurePosition()
-    })
+    }
+    this.setActive(true)
+  }
+
+  setActive(active) {
+    if (active) this.resize()
+    this.renderer.setAnimationLoop(active ? this.draw : null)
   }
 
   resize() {
@@ -135,15 +146,24 @@ export class BimContourScene {
     return material
   }
 
-  clearItems() {
-    for (const child of [...this.root.children]) {
-      this.root.remove(child)
+  clearMeshes(group) {
+    for (const child of [...group.children]) {
+      group.remove(child)
       child.geometry?.dispose?.()
+      child.dispose?.()
     }
-    for (const material of this.materials.values()) material.dispose()
-    this.materials.clear()
-    this.pickables = []
-    this.items = []
+  }
+
+  addMesh(item, group) {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(item.positions, 3))
+    if (Array.isArray(item.indices) && item.indices.length >= 3) geometry.setIndex(item.indices)
+    geometry.computeVertexNormals()
+    geometry.computeBoundingBox()
+    geometry.computeBoundingSphere()
+    const mesh = new THREE.Mesh(geometry, this.materialFor(categoryColor(item.category), item.roomFootprint))
+    mesh.userData.item = item
+    group.add(mesh)
   }
 
   /**
@@ -153,7 +173,7 @@ export class BimContourScene {
   setItems(items) {
     if (this.disposed) return
     this.setMeasuring(this.measuring)
-    this.clearItems()
+    this.clearMeshes(this.root)
     this.items = Array.isArray(items) ? items : []
     const boxGroups = new Map()
 
@@ -163,16 +183,7 @@ export class BimContourScene {
       const hasMesh = Array.isArray(item.positions) && item.positions.length >= 9
       if (hasMesh) {
         try {
-          const geometry = new THREE.BufferGeometry()
-          geometry.setAttribute('position', new THREE.Float32BufferAttribute(item.positions, 3))
-          if (Array.isArray(item.indices) && item.indices.length >= 3) geometry.setIndex(item.indices)
-          geometry.computeVertexNormals()
-          geometry.computeBoundingBox()
-          geometry.computeBoundingSphere()
-          const mesh = new THREE.Mesh(geometry, this.materialFor(color, item.roomFootprint))
-          mesh.userData.item = item
-          this.root.add(mesh)
-          this.pickables.push(mesh)
+          this.addMesh(item, this.root)
           continue
         } catch {
           // A malformed mesh falls back to its bounds box below when they are present.
@@ -199,12 +210,15 @@ export class BimContourScene {
       })
       mesh.instanceMatrix.needsUpdate = true
       mesh.frustumCulled = false
-      mesh.userData.instances = group
+      mesh.computeBoundingSphere()
+      mesh.userData.items = group
+      mesh.userData.matrices = mesh.instanceMatrix.array.slice()
       this.root.add(mesh)
-      this.pickables.push(mesh)
     }
 
-    this.bounds = unionBounds(this.items)
+    this.applyVisibility(this.root)
+    this.modelBounds = unionBounds(this.items)
+    this.updateBounds()
     this.setLevels(this.levelElevations)
     this.fit()
     let triangles = 0
@@ -212,8 +226,64 @@ export class BimContourScene {
     this.onReady({ elements: this.items.length, triangles })
   }
 
+  setFootprints(items) {
+    if (this.disposed) return
+    this.clearMeshes(this.footprintRoot)
+    this.footprints = items
+    for (const item of items) this.addMesh(item, this.footprintRoot)
+    this.applyVisibility(this.footprintRoot)
+    const hadBounds = this.bounds
+    this.updateBounds()
+    if (!hadBounds && this.bounds) this.fit()
+  }
+
+  updateBounds() {
+    this.bounds = unionBounds(this.modelBounds
+      ? [{ bounds: this.modelBounds }, ...this.footprints]
+      : this.footprints)
+  }
+
+  isVisible(item) {
+    return !this.visibleKeys || this.visibleKeys.has(selectionKey(item))
+  }
+
+  setVisibleKeys(keys) {
+    this.visibleKeys = keys
+    this.applyVisibility(this.root)
+    this.applyVisibility(this.footprintRoot)
+  }
+
+  applyVisibility(group) {
+    for (const mesh of group.children) {
+      if (!mesh.isInstancedMesh) {
+        mesh.visible = this.isVisible(mesh.userData.item)
+        continue
+      }
+      const { items, matrices } = mesh.userData
+      if (!this.visibleKeys) {
+        mesh.instanceMatrix.array.set(matrices)
+        mesh.userData.instances = items
+      } else {
+        const instances = []
+        items.forEach((item, index) => {
+          if (!this.isVisible(item)) return
+          mesh.instanceMatrix.array.set(matrices.subarray(index * 16, (index + 1) * 16), instances.length * 16)
+          instances.push(item)
+        })
+        mesh.userData.instances = instances
+      }
+      mesh.count = mesh.userData.instances.length
+      mesh.visible = mesh.count > 0
+      mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+
+  visibleItems() {
+    return [...this.items, ...this.footprints].filter((item) => this.isVisible(item))
+  }
+
   boundsOfSelection(selection) {
-    return unionBounds(this.items.filter((item) => isItemSelected(item, selection)))
+    return unionBounds(this.visibleItems().filter((item) => isItemSelected(item, selection)))
   }
 
   /** Draws accent-colored box helpers around selected elements. */
@@ -224,7 +294,7 @@ export class BimContourScene {
       child.geometry?.dispose?.()
       child.material?.dispose?.()
     }
-    for (const item of this.items) {
+    for (const item of this.visibleItems()) {
       if (!isItemSelected(item, selection)) continue
       const bounds = itemBounds(item)
       const box = new THREE.Box3(
@@ -242,7 +312,7 @@ export class BimContourScene {
   }
 
   /** Fits the camera to the whole model or to a given bounds box. */
-  fit(bounds = this.bounds) {
+  fit(bounds = this.visibleKeys ? unionBounds(this.visibleItems()) : this.bounds) {
     if (this.disposed) return
     if (!bounds) {
       this.camera.position.set(12, -12, 10)
@@ -310,7 +380,8 @@ export class BimContourScene {
   }
 
   pick(event, additive) {
-    if (!this.pickables.length) {
+    const pickables = [...this.root.children, ...this.footprintRoot.children].filter((mesh) => mesh.visible)
+    if (!pickables.length) {
       if (!additive && !this.measuring) this.onPick(null, false)
       return
     }
@@ -322,7 +393,7 @@ export class BimContourScene {
     )
     this.raycaster ||= new THREE.Raycaster()
     this.raycaster.setFromCamera(pointer, this.camera)
-    const hit = this.raycaster.intersectObjects(this.pickables, false)[0]
+    const hit = this.raycaster.intersectObjects(pickables, false)[0]
     if (this.measuring) {
       if (!hit) return
       this.measurePoints = this.measurePoints.length === 1 ? [this.measurePoints[0], hit.point] : [hit.point]
@@ -344,7 +415,10 @@ export class BimContourScene {
     this.resizeObserver.disconnect()
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown)
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp)
-    this.clearItems()
+    this.clearMeshes(this.root)
+    this.clearMeshes(this.footprintRoot)
+    for (const material of this.materials.values()) material.dispose()
+    this.materials.clear()
     this.selectionGroup.clear()
     this.rulerLine.geometry.dispose()
     this.rulerLine.material.dispose()

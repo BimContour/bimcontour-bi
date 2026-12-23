@@ -1,9 +1,10 @@
 <script setup>
 /**
- * Лист «Помещения»: перечень помещений из BIM-модели + SVG-план этажа.
- * Корпус/этаж выбираются в селекторах плана и чипами «Корпус» над таблицей:
- * таблица показывает помещения этого этажа, план — его геометрию. Клик по
- * комнате подсвечивает её в таблице, на плане и в 3D-вьюере.
+ * "Premises" sheet: BIM room list and an SVG floor plan.
+ * Building/floor are selected via the plan selectors and the "Building" chips
+ * above the table: the table lists rooms of the selected floor and the plan
+ * shows its geometry. Clicking a room highlights it in the table, on the plan
+ * and in the 3D viewer; walls and doors can also be selected on the plan.
  */
 import { computed, ref, watch } from 'vue'
 
@@ -16,13 +17,14 @@ import {
   modelElementKey,
   normalizeRoomRow,
   planItemKey,
+  planItemInfo,
   premiseFloors,
   uniqueBuildings,
 } from '@/components/semantic/planUtils'
 import EmptyState from '@/components/common/EmptyState.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
 import RowsSplitPane from '@/components/common/RowsSplitPane.vue'
-import LinkedSheetViewer from './LinkedSheetViewer.vue'
+import ReportViewerSlot from '@/components/general/ReportViewerSlot.vue'
 import { useLinkedSelection } from './useLinkedSelection'
 
 const SPLIT_KEY = 'bimcontour:reports:split-premises'
@@ -150,9 +152,14 @@ function onTableFloorChange(nextFloor) {
 
 function onPlanSelect(item) {
   if (!item) return clearRoomSelection()
-  if (String(item.category || '') !== 'Помещение') return
   const key = planItemKey(item)
   if (!key) return
+  if (String(item.category || '') !== 'Помещение') {
+    if (keys.value.length === 1 && keys.value[0] === key) return clearRoomSelection()
+    selectedKey.value = ''
+    setLinkedSelection([item], planItemInfo(item))
+    return
+  }
   // Симметрично таблице: повторный клик по уже выбранной комнате снимает выделение.
   if (selectedKey.value === key) return clearRoomSelection()
   const row = allRooms.value.find((room) => room.key === key)
@@ -256,16 +263,16 @@ const emptyText = computed(() => {
                 v-model:floor="planFloor"
                 :legend="pageLegend"
                 :selected-keys="keys"
-                :selectable-categories="['Помещение']"
+                :selectable-categories="['Помещение', 'Дверь', 'Стена']"
                 title="План помещений"
                 @select="onPlanSelect"
               />
             </section>
           </template>
           <template #second>
-            <section class="pbi-card premises-page__plan sheet-viewer">
-              <LinkedSheetViewer :footprints="data?.footprints" @select="onViewerSelect" />
-            </section>
+            <div class="premises-page__plan sheet-viewer">
+              <ReportViewerSlot :footprints="data?.footprints" linked @select="onViewerSelect" />
+            </div>
           </template>
         </RowsSplitPane>
       </template>
@@ -294,8 +301,13 @@ const emptyText = computed(() => {
 
 .premises-page__plan {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.premises-page__plan.sheet-viewer {
+  display: flex;
 }
 
 @media (max-width: 1100px), (max-height: 640px) {

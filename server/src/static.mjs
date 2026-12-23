@@ -74,12 +74,17 @@ export function tryServeStatic(req, reply) {
     if (stat.isDirectory()) {
       const dirIndex = path.join(normalized, 'index.html');
       if (fs.existsSync(dirIndex)) {
-        reply.type(MIME['.html']).send(fs.readFileSync(dirIndex));
+        reply.type(MIME['.html']).header('Cache-Control', 'no-cache').send(fs.readFileSync(dirIndex));
         return true;
       }
     }
   } catch {
     /* fall through to SPA fallback */
+  }
+
+  if (rawPath.startsWith('/assets/')) {
+    reply.header('Cache-Control', 'no-cache');
+    return false;
   }
 
   // SPA fallback: unknown route -> index.html (client-side routing via hash)

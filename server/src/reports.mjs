@@ -34,6 +34,7 @@ export const DEFAULT_REPORT_SHEETS = Object.freeze([
 
 /** Минимальный базовый формат нового типа: всегда есть лист «Общее». */
 const GENERAL_ONLY_SHEETS = Object.freeze([{ id: GENERAL_SHEET_ID, name: 'Общее', order: 0 }]);
+const POSITION_PAGE_IDS = new Set(['monolith', 'facade', 'doors', 'premises']);
 
 /**
  * Базовые форматы отчётов по типам. Пустой отчёт создаётся по формату своего типа:
@@ -315,9 +316,26 @@ export function normalizeSettings(raw) {
     dovnos: normalizeDovnos(source.dovnos),
     dovnosSource: normalizeDovnosSource(source.dovnosSource),
     dovnosCalculationId: normalizeDovnosCalculationId(source.dovnosCalculationId),
+    rebarRates: normalizeRebarRates(source.rebarRates),
     sheets,
     sheetSettings,
   };
+}
+
+function normalizeRebarRates(raw, { strict = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (strict) throw badRequest('bad_rebar_rates', 'Ожидался объект с нормами расхода арматуры');
+    return {};
+  }
+  const entries = [];
+  for (const [positionId, rate] of Object.entries(raw)) {
+    if (!positionId.trim() || (rate !== null && (!Number.isFinite(rate) || rate < 0))) {
+      if (strict) throw badRequest('bad_rebar_rate', 'Расход арматуры должен быть неотрицательным числом или пустым');
+      continue;
+    }
+    entries.push([positionId, rate]);
+  }
+  return Object.fromEntries(entries);
 }
 
 
@@ -727,6 +745,9 @@ function patchReportSettings(currentRaw, settings, sheetId = null) {
     sheetSettings: nextSheetSettings,
     models: current.models,
     dovnos: mergeDovnos(current.dovnos, patch.dovnos),
+    rebarRates: !target && Object.hasOwn(patch, 'rebarRates')
+      ? { ...current.rebarRates, ...normalizeRebarRates(patch.rebarRates, { strict: true }) }
+      : current.rebarRates,
     // Источник довносов — настройка отчёта, а не листа.
     dovnosSource: target
       ? current.dovnosSource
@@ -765,17 +786,21 @@ export function updateReport(reportId, { name, settings, sheetId } = {}) {
 }
 
 /** Создать лист отчёта. id — slug от названия, уникальный внутри отчёта. */
-export function createReportSheet(reportId, name) {
+export function createReportSheet(reportId, name, preset) {
   const report = requireReport(reportId);
-  const clean = normalizeSheetName(name);
+  const definition = POSITION_PAGE_IDS.has(preset) ? DEFAULT_REPORT_SHEETS.find(({ id }) => id === preset) : null;
+  if (preset != null && !definition) throw badRequest('bad_sheet_preset', 'Неизвестный тип листа');
+  const clean = normalizeSheetName(name ?? definition?.name);
   const settings = normalizeSettings(report.settings);
+  const used = new Set(settings.sheets.map((sheet) => sheet.id));
+  if (definition && used.has(definition.id)) throw badRequest('sheet_exists', `Лист «${definition.name}» уже существует`);
   if (settings.sheets.some((sheet) => sheet.name.toLowerCase() === clean.toLowerCase())) {
     throw badRequest('sheet_exists', `Лист с названием «${clean}» уже существует`);
   }
-  const used = new Set(settings.sheets.map((sheet) => sheet.id));
   let base = slugify(clean) || 'sheet';
   if (base === GENERAL_SHEET_ID) base = 'sheet';
-  const id = uniqueSheetId(base, used);
+  if (POSITION_PAGE_IDS.has(base)) base = `${base}-sheet`;
+  const id = definition?.id || uniqueSheetId(base, used);
   const sheet = { id, name: clean, order: settings.sheets.length };
   settings.sheets.push(sheet);
   settings.sheetSettings[id] = defaultSheetSettings(id);
@@ -824,7 +849,7 @@ function desiredModels(input) {
     const modelId = String(item?.modelId ?? item?.id ?? item ?? '').trim();
     if (!modelId || seen.has(modelId)) continue;
     seen.add(modelId);
-    list.push({ modelId, modelName: String(item?.modelName ?? item?.name ?? '').trim() });
+    list.push({ modelId, modelName: String(item?.modelName ?? item?.name ?? '').trim(), setId: item?.setId });
   }
   return list;
 }
@@ -834,14 +859,16 @@ function desiredModels(input) {
  * модели; при изменении состава/версий отчёт помечается «требуется пересчёт».
  * Возвращает { report, setsChanged }.
  */
-export function setReportModels(reportId, modelsInput, source = activeReportSource()) {
+export function setReportModels(reportId, modelsInput, source = activeReportSource(), { exactSets = false } = {}) {
   const report = requireReport(reportId);
   const models = desiredModels(modelsInput);
   const missing = [];
   const sets = [];
   for (const model of models) {
-    const set = latestSetForModel(model.modelId, source);
-    if (!set) {
+    const set = exactSets
+      ? Number.isSafeInteger(model.setId) && db.getSyncSet(model.setId)
+      : latestSetForModel(model.modelId, source);
+    if (!set || (exactSets && (set.model_id !== model.modelId || !sourceMatches(set, source) || set.elements <= 0))) {
       missing.push(model.modelName || model.modelId);
       continue;
     }

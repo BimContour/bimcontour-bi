@@ -1,70 +1,121 @@
 <script setup>
-/**
- * Справочник «Расход арматуры» (лист «Монолит»): статья → ставка кг/м³ и цвет.
- * Сворачивается, чтобы не отнимать высоту у таблицы; по умолчанию раскрыт.
- */
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 
-import { fmtInt, fmtNumber } from '@/utils/format'
+import { fmtInt } from '@/utils/format'
 import Icon from '@/components/common/Icon.vue'
 
 const props = defineProps({
   rates: { type: Array, default: () => [] },
-  title: { type: String, default: 'Расход арматуры' },
+  saveRates: { type: Function, required: true },
 })
 
-const open = ref(true)
-const rows = computed(() => (Array.isArray(props.rates) ? props.rates : []))
+const edits = reactive(new Map())
+const saving = ref(false)
+const error = ref('')
 
-function rateText(rate) {
-  if (rate === null || rate === undefined || rate === '') return '—'
-  const n = Number(rate)
-  if (!Number.isFinite(n)) return '—'
-  return fmtNumber(n, 3)
+function elevationLabel(labels) {
+  const directions = new Set()
+  for (const label of labels) {
+    const matches = label.matchAll(/(?:^|[\s(])(выше|ниже)\s+(?:отметки\s+|отм\.?\s*)?(?:нуля|0(?:[.,]0+)?)(?![\p{L}\d]|[.,]\d)/giu)
+    for (const match of matches) directions.add(match[1].toLowerCase())
+  }
+  if (directions.size !== 1) return ''
+  return directions.has('выше') ? 'Выше 0' : 'Ниже 0'
 }
 
-function toggle() {
-  open.value = !open.value
+const rows = computed(() => props.rates.map((row) => {
+  const segments = [...new Set(row.path || [])].filter((label) => label !== row.article)
+  const elevation = elevationLabel([...segments, row.article])
+  return {
+    ...row,
+    elevation,
+    breadcrumb: segments.join(' › '),
+    inputLabel: ['Расход, кг/м³', row.article, elevation, row.code].filter(Boolean).join(', '),
+  }
+}))
+
+function displayRate(rate) {
+  return rate == null ? '' : String(rate).replace('.', ',')
+}
+
+function edit(row, value) {
+  if (value === displayRate(row.rate)) edits.delete(row.positionId)
+  else edits.set(row.positionId, value)
+  error.value = ''
+}
+
+function discard() {
+  edits.clear()
+  error.value = ''
+}
+
+async function save() {
+  if (!edits.size || saving.value) return
+  const entries = []
+  for (const row of props.rates) {
+    if (!edits.has(row.positionId)) continue
+    const raw = edits.get(row.positionId).trim()
+    const rate = raw ? Number(raw.replace(',', '.')) : null
+    if (raw && (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(raw) || !Number.isFinite(rate))) {
+      error.value = `Укажите неотрицательный расход для позиции «${row.article}».`
+      return
+    }
+    if (rate !== row.rate) entries.push([row.positionId, rate])
+  }
+  if (!entries.length) return discard()
+  saving.value = true
+  error.value = ''
+  try {
+    await props.saveRates(Object.fromEntries(entries))
+    discard()
+  } catch (err) {
+    error.value = err?.message || 'Не удалось сохранить расход арматуры.'
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
 <template>
-  <section class="pbi-card rebar-rates" :class="{ 'is-collapsed': !open }">
+  <section class="pbi-card rebar-rates">
     <header class="pbi-card__header rebar-rates__header">
       <Icon name="table" :size="13" class="rebar-rates__icon" />
-      <span class="pbi-card__title">{{ title }}</span>
-      <span class="pbi-badge pbi-badge--muted" :title="'Справочник «Расход арматуры_шаблон»'">
-        {{ fmtInt(rows.length) }} ст.
+      <span class="pbi-card__title">Расход арматуры</span>
+      <span class="pbi-badge pbi-badge--muted" title="Позиции монолита">
+        {{ fmtInt(rates.length) }} поз.
       </span>
       <span class="pbi-card__spacer" />
       <button
         type="button"
-        class="pbi-btn pbi-btn--sm rebar-rates__toggle"
-        :aria-expanded="open"
-        :title="open ? 'Свернуть справочник' : 'Развернуть справочник'"
-        @click="toggle"
+        v-if="edits.size"
+        class="pbi-btn pbi-btn--xs"
+        :disabled="saving"
+        @click="discard"
       >
-        <Icon :name="open ? 'chevronUp' : 'chevronDown'" :size="12" />
-        {{ open ? 'Свернуть' : 'Развернуть' }}
+        Отменить
+      </button>
+      <button type="button" class="pbi-btn pbi-btn--xs pbi-btn--primary" :disabled="saving || !edits.size" @click="save">
+        {{ saving ? 'Сохранение…' : 'Сохранить' }}
       </button>
     </header>
 
-    <div v-if="open" class="rebar-rates__scroll">
+    <p v-if="error" class="rebar-rates__error" role="alert">{{ error }}</p>
+    <div class="rebar-rates__scroll">
       <table class="rebar-rates__table">
         <colgroup>
           <col style="width: 34px" />
           <col />
-          <col style="width: 104px" />
+          <col style="width: 115px" />
         </colgroup>
         <thead>
           <tr>
             <th aria-label="Цвет" />
-            <th>Статья BIM</th>
+            <th>Позиция монолита</th>
             <th>Расход, кг/м³</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(row, index) in rows" :key="row.article || index" class="rebar-rates__row">
+          <tr v-for="row in rows" :key="row.positionId" class="rebar-rates__row">
             <td>
               <span
                 class="rebar-rates__swatch"
@@ -72,11 +123,35 @@ function toggle() {
                 :title="row.color || ''"
               />
             </td>
-            <td class="rebar-rates__article" :title="row.article">{{ row.article || '—' }}</td>
-            <td class="num rebar-rates__rate">{{ rateText(row.rate) }}</td>
+            <th scope="row" class="rebar-rates__article">
+              <div class="rebar-rates__label">
+                <span class="semibold">{{ row.article }}</span>
+                <span
+                  v-if="row.elevation"
+                  class="pbi-badge"
+                  :class="row.elevation === 'Выше 0' ? 'pbi-badge--accent' : 'pbi-badge--muted'"
+                >{{ row.elevation }}</span>
+                <span v-if="row.code" class="tiny muted num">{{ row.code }}</span>
+                <span v-if="!row.enabled" class="pbi-badge pbi-badge--muted">Выключена</span>
+              </div>
+              <div v-if="row.breadcrumb" class="tiny muted rebar-rates__path">{{ row.breadcrumb }}</div>
+            </th>
+            <td>
+              <input
+                class="pbi-input rebar-rates__rate"
+                type="text"
+                inputmode="decimal"
+                :aria-label="row.inputLabel"
+                :value="edits.get(row.positionId) ?? displayRate(row.rate)"
+                :disabled="saving"
+                placeholder="—"
+                @input="edit(row, $event.target.value)"
+                @keydown.enter.prevent="save"
+              />
+            </td>
           </tr>
-          <tr v-if="!rows.length">
-            <td colspan="3" class="rebar-rates__empty">Справочник пуст</td>
+          <tr v-if="!rates.length">
+            <td colspan="3" class="rebar-rates__empty">Назначьте позиции на лист «Монолит» в конструкторе отчёта.</td>
           </tr>
         </tbody>
       </table>
@@ -86,14 +161,9 @@ function toggle() {
 
 <style scoped>
 .rebar-rates {
-  flex: none;
+  flex: 1;
   min-height: 0;
   overflow: hidden;
-  max-height: 216px;
-}
-
-.rebar-rates.is-collapsed {
-  max-height: none;
 }
 
 .rebar-rates__header {
@@ -105,8 +175,10 @@ function toggle() {
   color: var(--pbi-accent-dark);
 }
 
-.rebar-rates__toggle {
-  flex: none;
+.rebar-rates__error {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--pbi-bad);
 }
 
 .rebar-rates__scroll {
@@ -124,7 +196,7 @@ function toggle() {
   font-size: var(--pbi-fs-body);
 }
 
-.rebar-rates__table th {
+.rebar-rates__table thead th {
   position: sticky;
   top: 0;
   z-index: 2;
@@ -140,14 +212,15 @@ function toggle() {
   white-space: nowrap;
 }
 
-.rebar-rates__table td {
+.rebar-rates__table td,
+.rebar-rates__article {
   height: 23px;
-  padding: 0 8px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--pbi-grid);
   vertical-align: middle;
 }
 
-.rebar-rates__row:hover td {
+.rebar-rates__row:hover > * {
   background: var(--pbi-bg);
 }
 
@@ -161,13 +234,26 @@ function toggle() {
 }
 
 .rebar-rates__article {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: left;
+  font-weight: normal;
+  overflow-wrap: anywhere;
+}
+
+.rebar-rates__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+}
+
+.rebar-rates__path {
+  margin-top: 2px;
 }
 
 .rebar-rates__rate {
-  white-space: nowrap;
+  width: 100%;
+  height: 23px;
+  text-align: right;
 }
 
 .rebar-rates__empty {

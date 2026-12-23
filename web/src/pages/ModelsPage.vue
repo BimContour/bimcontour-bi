@@ -4,27 +4,17 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '@/api'
 import { apiState } from '@/api/state'
 import {
-  addModelSelection,
-  activeSyncSets,
   appState,
-  clearModelSelection,
-  isModelSelected,
   loadModels,
   navigate,
-  reportModelSelection,
-  selectAllSyncedModels,
   setModelsPage,
   setModelsPageSize,
   setModelsSearch,
   setModelsSort,
-  showToast,
-  toggleModelSelection,
 } from '@/stores/app'
-import { startSync, syncState } from '@/stores/sync'
-import { fmtDate, fmtDateTime, fmtInt, fmtModelsCount, shortModelName } from '@/utils/format'
+import { fmtDate, fmtDateTime, fmtInt } from '@/utils/format'
 import Icon from '@/components/common/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import SyncProgressPanel from '@/components/layout/SyncProgressPanel.vue'
 
 const expandedModelId = ref(null)
 const versionsCache = reactive({})
@@ -37,7 +27,6 @@ const SORT_COLUMNS = {
   versions: { title: 'Версий' },
   date: { title: 'Последняя версия' },
   elements: { title: 'Элементов' },
-  synced: { title: 'Синхронизация' },
 }
 
 const modelsSortKey = computed(() => appState.modelsSortKey || '')
@@ -79,28 +68,9 @@ const sourceLabel = computed(() => {
 const emptyModelsHint = computed(() => (
   isBimContour.value
     ? 'В хранилище BimContour пока нет моделей. Откройте модель в Revit и выгрузите её кнопкой «BimContour BI» на ленте BimContour — модель появится здесь.'
-    : 'Измените поисковый запрос или нажмите «Обновить данные» в шапке, чтобы перечитать каталог моделей из Tangl.'
+    : 'Измените поисковый запрос или нажмите «Обновить список», чтобы перечитать каталог моделей.'
 ))
-const syncedSetsCount = computed(
-  () => activeSyncSets().length,
-)
-const syncedModelIds = computed(
-  () => new Set(activeSyncSets().map((set) => set.modelId).filter(Boolean)),
-)
 const demo = computed(() => apiState.mode === 'mock')
-
-const selectedCount = computed(() => reportModelSelection().length)
-const allSyncedSelected = computed(
-  () =>
-    syncedModelIds.value.size > 0 &&
-    reportModelSelection().length === syncedModelIds.value.size &&
-    reportModelSelection().every((model) => syncedModelIds.value.has(String(model.modelId))),
-)
-
-function onToggleAll() {
-  if (allSyncedSelected.value) clearModelSelection()
-  else selectAllSyncedModels()
-}
 
 const pageNumbers = computed(() => {
   const current = appState.modelsPage
@@ -143,54 +113,6 @@ function modelVersions(model) {
   return model.versions || []
 }
 
-function preferredVersion(model) {
-  const list = modelVersions(model)
-  return (
-    list.find((version) => version.synced) ||
-    model.latest ||
-    list[0] ||
-    null
-  )
-}
-
-function syncItem(model, version) {
-  const item = {
-    modelId: model.id,
-    versionId: version?.id || model.latest?.id,
-    versionIndex: version?.versionIndex ?? model.latest?.versionIndex,
-  }
-  return item
-}
-
-function onSyncModel(model) {
-  const version = preferredVersion(model)
-  startSync({
-    source: appState.status?.activeSource || 'tangl',
-    items: [syncItem(model, version)],
-  })
-}
-
-function onSyncVersion(model, version) {
-  startSync({
-    source: appState.status?.activeSource || 'tangl',
-    items: [syncItem(model, version)],
-  })
-}
-
-function onView(model, version) {
-  const chosen = version || model.latest || null
-  if (isModelSelected(model.id)) {
-    showToast(`Модель уже в отчёте: ${shortModelName(model.name)}`, 'info', 2000)
-  } else {
-    addModelSelection(model)
-    showToast(
-      `Модель добавлена к отчёту: ${shortModelName(model.name)}${chosen ? ` · v${chosen.versionIndex}` : ''}`,
-      'info',
-    )
-  }
-  navigate('/general')
-}
-
 function onOpenModel(model, version = null) {
   const chosen = version || model.latest || null
   navigate(`/models/${encodeURIComponent(model.id)}${chosen?.id ? `/${encodeURIComponent(chosen.id)}` : ''}`)
@@ -218,14 +140,16 @@ function retryVersions(model) {
   loadVersions(model.id)
 }
 
-watch(
-  () => syncState.job?.state,
-  (state) => {
-    if (state === 'done') {
-      for (const key of Object.keys(versionsCache)) delete versionsCache[key]
-    }
-  },
-)
+watch(activeSource, () => {
+  expandedModelId.value = null
+  for (const key of Object.keys(versionsCache)) delete versionsCache[key]
+})
+
+async function refreshCatalog() {
+  await loadModels({ refresh: true, force: true })
+  for (const key of Object.keys(versionsCache)) delete versionsCache[key]
+  if (expandedModelId.value) await loadVersions(expandedModelId.value)
+}
 
 onMounted(() => {
   if (!appState.models.length) loadModels()
@@ -240,13 +164,6 @@ onMounted(() => {
         <span v-if="demo" class="pbi-badge pbi-badge--warn">Демо-данные</span>
         <span class="page-titlebar__meta-text">
           {{ fmtInt(total) }} моделей · обновлено {{ formatUpdatedAt() }}
-        </span>
-        <span
-          v-if="selectedCount"
-          class="pbi-badge pbi-badge--accent page-titlebar__selected"
-          :title="'Моделей выбрано для отчёта: ' + selectedCount"
-        >
-          в отчёте: {{ fmtModelsCount(selectedCount) }}
         </span>
         <input
           class="pbi-input pbi-input--search models-page__search"
@@ -286,28 +203,22 @@ onMounted(() => {
         </span>
       </div>
       <div class="models-status__item">
-        <Icon name="check" :size="13" class="models-status__value--good" />
-        <span class="models-status__label">Синхронизировано наборов</span>
-        <span class="models-status__value num">{{ fmtInt(syncedSetsCount) }}</span>
-      </div>
-      <div class="models-status__item">
         <Icon name="table" :size="13" class="muted" />
         <span class="models-status__label">Моделей в каталоге</span>
         <span class="models-status__value num">{{ fmtInt(total) }}</span>
       </div>
     </div>
 
-    <SyncProgressPanel v-if="syncState.open" inline />
-
     <section class="pbi-card models-table-card">
       <header class="pbi-card__header">
         <span class="pbi-card__title">Список моделей</span>
         <span class="pbi-badge pbi-badge--muted">{{ fmtInt(total) }}</span>
         <span class="pbi-card__spacer" />
-        <span class="tiny muted">
-          Клик по строке — версии модели; чекбокс — модели в отчёт; «Синхр.» — загрузить
-          данные выбранной версии
-        </span>
+        <button type="button" class="pbi-btn pbi-btn--sm" :disabled="appState.modelsLoading" @click="refreshCatalog">
+          <span v-if="appState.modelsRefreshing" class="pbi-spinner pbi-spinner--sm" />
+          <Icon v-else name="refresh" :size="11" />
+          Обновить список
+        </button>
       </header>
 
       <div class="models-table-card__body">
@@ -336,26 +247,15 @@ onMounted(() => {
 
         <table v-else class="models-table">
           <colgroup>
-            <col class="models-table__col-check" />
             <col class="models-table__col-toggle" />
             <col />
             <col class="models-table__col-count" />
             <col class="models-table__col-version" />
             <col class="models-table__col-count" />
-            <col class="models-table__col-sync" />
-            <col class="models-table__col-actions" />
+            <col v-if="isBimContour" class="models-table__col-actions" />
           </colgroup>
           <thead>
             <tr>
-              <th class="models-table__check-head">
-                <input
-                  type="checkbox"
-                  :checked="allSyncedSelected"
-                  title="Выбрать/снять все синхронизированные модели"
-                  @click.stop
-                  @change="onToggleAll"
-                />
-              </th>
               <th />
               <th>
                 <button
@@ -401,53 +301,21 @@ onMounted(() => {
                   Элементов <span class="models-table__sort-ind">{{ sortIndicator('elements') }}</span>
                 </button>
               </th>
-              <th>
-                <button
-                  type="button"
-                  class="models-table__sort"
-                  :class="{ 'is-active': modelsSortKey === 'synced' }"
-                  :title="sortTitle('synced')"
-                  @click="toggleModelsSort('synced')"
-                >
-                  Синхронизация <span class="models-table__sort-ind">{{ sortIndicator('synced') }}</span>
-                </button>
-              </th>
-              <th>Действия</th>
+              <th v-if="isBimContour">Действия</th>
             </tr>
           </thead>
           <tbody>
             <template v-for="model in appState.models" :key="model.id">
               <tr
                 class="models-table__row"
-                :class="{
-                  'is-expanded': isExpanded(model),
-                  'is-selected': isModelSelected(model.id),
-                }"
+                :class="{ 'is-expanded': isExpanded(model) }"
                 @click="toggleModel(model)"
               >
-                <td class="models-table__check" @click.stop>
-                  <input
-                    type="checkbox"
-                    :checked="isModelSelected(model.id)"
-                    :title="
-                      isModelSelected(model.id)
-                        ? 'Убрать модель из отчёта'
-                        : 'Добавить модель в отчёт (можно несколько)'
-                    "
-                    @change="toggleModelSelection(model)"
-                  />
-                </td>
                 <td class="models-table__toggle">
                   <Icon :name="isExpanded(model) ? 'chevronDown' : 'chevronRight'" :size="11" />
                 </td>
                 <td class="models-table__name">
                   <span class="ellipsis" :title="model.name">{{ model.name }}</span>
-                  <span
-                    v-if="isModelSelected(model.id)"
-                    class="pbi-badge pbi-badge--accent models-table__badge"
-                  >
-                    в отчёте
-                  </span>
                 </td>
                 <td class="num">{{ fmtInt(model.versionsCount) }}</td>
                 <td class="nowrap">
@@ -458,15 +326,8 @@ onMounted(() => {
                   <span v-else class="muted">—</span>
                 </td>
                 <td class="num">{{ fmtInt(model.latest?.totalElementsCount) }}</td>
-                <td>
-                  <span v-if="model.synced" class="pbi-badge pbi-badge--good" :title="`Набор №${model.synced.setId}: ${fmtInt(model.synced.elements)} элементов, ${model.synced.fields} полей`">
-                    набор №{{ model.synced.setId }}
-                  </span>
-                  <span v-else class="pbi-badge pbi-badge--muted">не синхр.</span>
-                </td>
-                <td class="models-table__actions" @click.stop>
+                <td v-if="isBimContour" class="models-table__actions" @click.stop>
                   <button
-                    v-if="isBimContour"
                     type="button"
                     class="pbi-btn pbi-btn--sm pbi-btn--ghost"
                     title="Открыть 3D-модель и посмотреть свойства элементов"
@@ -475,28 +336,11 @@ onMounted(() => {
                     <Icon name="cube" :size="11" />
                     Открыть
                   </button>
-                  <button
-                    type="button"
-                    class="pbi-btn pbi-btn--sm"
-                    title="Синхронизировать последнюю версию"
-                    @click="onSyncModel(model)"
-                  >
-                    <Icon name="sync" :size="11" />
-                    Синхр.
-                  </button>
-                  <button
-                    type="button"
-                    class="pbi-btn pbi-btn--sm pbi-btn--ghost"
-                    title="Добавить модель в отчёт и открыть страницу «Общее»"
-                    @click="onView(model)"
-                  >
-                    В отчёт
-                  </button>
                 </td>
               </tr>
 
               <tr v-if="isExpanded(model)" class="models-table__versions">
-                <td colspan="8">
+                <td :colspan="isBimContour ? 6 : 5">
                   <div class="versions">
                     <div class="versions__header">
                       <Icon name="layers" :size="12" class="muted" />
@@ -519,22 +363,12 @@ onMounted(() => {
                         v-for="version in modelVersions(model)"
                         :key="version.id"
                         class="versions__item"
-                        :class="{
-                          'is-current': appState.syncSets.some(
-                            (set) => String(set.modelId) === String(model.id) && set.versionId === version.id,
-                          ),
-                        }"
                       >
                         <span class="versions__index semibold">v{{ version.versionIndex }}</span>
                         <span class="versions__date muted">{{ fmtDate(version.date) }}</span>
                         <span class="versions__elements num">
                           {{ fmtInt(version.totalElementsCount) }} эл.
                         </span>
-                        <span
-                          v-if="version.synced"
-                          class="pbi-badge pbi-badge--good"
-                        >синхронизирована</span>
-                        <span v-else class="pbi-badge pbi-badge--muted">не синхр.</span>
                         <span class="versions__id tiny muted">{{ version.id }}</span>
                         <span class="pbi-card__spacer" />
                         <button
@@ -545,20 +379,6 @@ onMounted(() => {
                           @click="onOpenModel(model, version)"
                         >
                           <Icon name="cube" :size="10" /> Открыть 3D
-                        </button>
-                        <button
-                          type="button"
-                          class="pbi-btn pbi-btn--xs"
-                          @click="onSyncVersion(model, version)"
-                        >
-                          <Icon name="sync" :size="10" /> Синхронизировать
-                        </button>
-                        <button
-                          type="button"
-                          class="pbi-btn pbi-btn--xs pbi-btn--ghost"
-                          @click="onView(model, version)"
-                        >
-                          В отчёт
                         </button>
                       </div>
                       <div v-if="!modelVersions(model).length" class="versions__empty muted">
@@ -684,12 +504,6 @@ onMounted(() => {
   box-shadow: 0 0 0 1px #ffffff;
 }
 
-.page-titlebar__selected {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.5);
-  color: #ffffff;
-}
-
 /* статус */
 .models-status {
   display: grid;
@@ -725,10 +539,6 @@ onMounted(() => {
   text-overflow: ellipsis;
 }
 
-.models-status__value--good {
-  color: var(--pbi-good);
-}
-
 /* таблица */
 .models-table-card {
   flex: 1;
@@ -747,10 +557,6 @@ onMounted(() => {
   border-spacing: 0;
   table-layout: fixed;
   font-size: var(--pbi-fs-body);
-}
-
-.models-table__col-check {
-  width: 34px;
 }
 
 .models-table__sort {
@@ -794,24 +600,6 @@ onMounted(() => {
   font-weight: 700;
 }
 
-.models-table__check-head {
-  text-align: center;
-}
-
-.models-table__check-head input,
-.models-table__check input {
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  accent-color: var(--pbi-accent);
-  cursor: pointer;
-}
-
-.models-table__check {
-  padding: 0 4px 0 8px;
-  text-align: center;
-}
-
 .models-table__col-toggle {
   width: 26px;
 }
@@ -824,12 +612,8 @@ onMounted(() => {
   width: 170px;
 }
 
-.models-table__col-sync {
-  width: 130px;
-}
-
 .models-table__col-actions {
-  width: 170px;
+  width: 105px;
 }
 
 .models-table th {
@@ -867,10 +651,6 @@ onMounted(() => {
   border-bottom-color: rgba(17, 141, 255, 0.18);
 }
 
-.models-table__row.is-selected td {
-  background: var(--pbi-accent-soft);
-}
-
 .models-table__toggle {
   color: var(--pbi-fg-2);
 }
@@ -881,10 +661,6 @@ onMounted(() => {
   gap: 6px;
   min-width: 0;
   overflow: hidden;
-}
-
-.models-table__badge {
-  flex: none;
 }
 
 .models-table__actions {
@@ -945,10 +721,6 @@ onMounted(() => {
 
 .versions__item:hover {
   background: var(--pbi-surface);
-}
-
-.versions__item.is-current {
-  background: var(--pbi-accent-soft);
 }
 
 .versions__index {

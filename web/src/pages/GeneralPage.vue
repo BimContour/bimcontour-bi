@@ -5,8 +5,6 @@ import { apiState } from '@/api/state'
 import {
   appState,
   currentSheetInfo,
-  isNativeSet,
-  isTanglViewerSet,
   loadGeneral,
   navigate,
   openElementsDrawer,
@@ -18,35 +16,19 @@ import {
   setReportDovnos,
   setSearch,
 } from '@/stores/app'
-import { syncSelectedModels } from '@/stores/sync'
 import { fmtInt, shortModelName } from '@/utils/format'
-import { resolveViewerKind } from '@/utils/viewer-kind'
 import Icon from '@/components/common/Icon.vue'
 import SplitPane from '@/components/common/SplitPane.vue'
 import ModelPicker from '@/components/layout/ModelPicker.vue'
 import BuildingSlicer from '@/components/general/BuildingSlicer.vue'
 import MatrixTable from '@/components/general/MatrixTable.vue'
-import ViewerPanel from '@/components/general/ViewerPanel.vue'
-import BimContourViewerPanel from '@/components/general/BimContourViewerPanel.vue'
+import ReportViewerSlot from '@/components/general/ReportViewerSlot.vue'
 
 const matrixRef = ref(null)
 /** Ключ localStorage с сохранённой шириной таблицы статей (доля контейнера). */
 const SPLIT_STORAGE_KEY = 'bimcontour:reports:split-ratio'
 
 const general = computed(() => appState.general)
-/**
- * При активном источнике Tangl — всегда Tangl Viewer. BimContour Viewer показываем
- * только в режиме источника BimContour, когда в отчёте есть модели BimContour
- * и нет моделей Tangl для 3D.
- */
-const showBimContourViewer = computed(() => {
-  const synced = selectedSyncedModels()
-  return resolveViewerKind({
-    activeSource: appState.status?.activeSource,
-    hasNativeModels: synced.some((model) => isNativeSet(model)),
-    hasTanglViewerModels: synced.some((model) => isTanglViewerSet(model)),
-  }) === 'bimcontour'
-})
 const rows = computed(() => general.value?.rows || [])
 const buildings = computed(() => general.value?.buildings || [])
 const sheet = computed(() => currentSheetInfo())
@@ -121,7 +103,7 @@ const emptyText = computed(() => {
     return `Статей нет: ${count} ${sheetPositionsTotal.value === 1 ? 'позиция этого листа выключена' : 'позиции этого листа выключены'} в конструкторе «Позиции». Выключенные позиции не отбирают элементы — включите их, и статьи появятся здесь.`
   }
   if (noSelection.value) {
-    return 'Выберите одну или несколько моделей в панели выбора над таблицей или на странице «Модели» — их данные сложатся в общий отчёт, а модели откроются в одной 3D-сцене.'
+    return 'Выберите одну или несколько моделей в списке над таблицей и нажмите «Обновить данные».'
   }
   if (allUnsynced.value) {
     return `Нет синхронизированных данных: ${unsyncedNames.value.join(', ')}. Загрузите все выбранные модели одним запросом — после этого появятся KPI, матрица и 3D.`
@@ -130,8 +112,7 @@ const emptyText = computed(() => {
 })
 const emptyAction = computed(() => {
   if (sheetHasNoPositions.value || sheetHasOnlyDisabledPositions.value) return 'Перейти в «Позиции»'
-  if (noSelection.value) return 'Перейти к «Моделям»'
-  if (allUnsynced.value) return 'Загрузить выбранные'
+  if (noSelection.value || allUnsynced.value) return ''
   return 'Сбросить фильтры'
 })
 
@@ -142,14 +123,7 @@ function onEmptyAction() {
     if (appState.reportId) navigate(`/reports/${appState.reportId}/positions`)
     return
   }
-  if (noSelection.value) {
-    navigate('/models')
-    return
-  }
-  if (allUnsynced.value) {
-    syncSelectedModels()
-    return
-  }
+  if (noSelection.value || allUnsynced.value) return
   setBuilding('')
   setSearch('')
 }
@@ -195,7 +169,7 @@ defineExpose({ matrixRef })
           v-for="name in unsyncedNames"
           :key="name"
           class="page-titlebar__unsynced"
-          :title="'Модель не загружена: ' + name + '. Нажмите «Обновить данные» в шапке, чтобы синхронизировать выбранные модели.'"
+          :title="'Модель не загружена: ' + name + '. Нажмите «Обновить данные» рядом со списком моделей.'"
         >
           не загружено: {{ name }}
         </span>
@@ -283,10 +257,9 @@ defineExpose({ matrixRef })
       </template>
 
       <template #second>
-        <section class="pbi-card general-grid__viewer">
-          <BimContourViewerPanel v-if="showBimContourViewer" :building="appState.building" />
-          <ViewerPanel v-else :building="appState.building" />
-        </section>
+        <div class="general-grid__viewer">
+          <ReportViewerSlot :building="appState.building" />
+        </div>
       </template>
     </SplitPane>
   </div>
@@ -381,6 +354,11 @@ defineExpose({ matrixRef })
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+}
+
+.general-grid__viewer {
+  display: flex;
+  min-width: 0;
 }
 
 .matrix-toolbar__search {
