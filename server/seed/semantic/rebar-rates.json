@@ -1,8 +1,0 @@
-{
-  "source": "BimContour BI neutral demo reference",
-  "rows": [
-    { "article": "Фундаментные плиты (демо)", "color": "#4F7CFF", "rate": 100 },
-    { "article": "Монолитные колонны (демо)", "color": "#22C55E", "rate": 120 },
-    { "article": "Ограждающие стены (демо)", "color": "#F59E0B", "rate": 90 }
-  ]
-}

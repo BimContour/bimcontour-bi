@@ -21,26 +21,32 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            web/package-lock.json
+
+      - name: Compose product
+        run: node platform/build.mjs
 
       - name: Install server dependencies
         run: npm ci --no-audit --no-fund
+        working-directory: generated
 
       - name: Install web dependencies
         run: npm ci --prefix web --no-audit --no-fund
+        working-directory: generated
 
       - name: Run unit and API tests
         run: npm test
+        working-directory: generated
 
       - name: Build web client
         run: npm run build --prefix web
+        working-directory: generated
 
       - name: Run project checks
         run: npm run check
+        working-directory: generated
