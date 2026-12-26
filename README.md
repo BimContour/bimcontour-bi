@@ -22,7 +22,7 @@ Open <http://localhost:8790>. For live model data, start [BimContour Storage](ht
 
 ## Sources and local data
 
-The product UI and adapter are in `ui/` and `adapter/`. The shared application is in the [BI Platform](https://github.com/BimContour/bi-platform) submodule. After pulling an update, run `git submodule update --init` and regenerate the application with `node platform/build.mjs`.
+The product UI and adapter are in `ui/` and `adapter/`. The shared application is in the [BI Platform](https://github.com/BimContour/bimcontour-bi-platform) submodule. After pulling an update, run `git submodule update --init` and regenerate the application with `node platform/build.mjs`.
 
 Keep runtime data in a separate directory by setting `BIMCONTOUR_DATA_DIR` before starting the server. Preserve existing runtime data before replacing the generated application. The repository ships with synthetic demo data.
 
