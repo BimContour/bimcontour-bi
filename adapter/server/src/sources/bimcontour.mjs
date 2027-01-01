@@ -30,18 +30,18 @@ export function isNativeVersionId(versionId) {
   return String(versionId || '').startsWith('bcv-');
 }
 
-async function request(pathname, { method = 'GET', body, timeoutMs = 60_000 } = {}) {
+async function request(pathname, { method = 'GET', body, binary = false, signal, timeoutMs = 60_000 } = {}) {
   const url = `${BIMCONTOUR_STORAGE_URL}${pathname}`;
   let response;
   try {
     response = await fetch(url, {
       method,
       headers: {
-        Accept: 'application/json',
+        Accept: binary ? 'application/gzip' : 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     const reason = error?.name === 'TimeoutError'
@@ -54,6 +54,7 @@ async function request(pathname, { method = 'GET', body, timeoutMs = 60_000 } = 
     );
   }
 
+  if (binary && response.ok) return Buffer.from(await response.arrayBuffer());
   let data = null;
   const text = await response.text();
   if (text) {
@@ -145,6 +146,10 @@ export async function fetchTable(versionId, fields) {
 }
 
 /** Paged viewer geometry (mesh positions/indices or bounds) of a completed version. */
+export async function geometryAsset(versionId, part, signal) {
+  return request(`/api/versions/${encodeURIComponent(versionId)}/geometry/v2/${part}`, { binary: true, signal });
+}
+
 export async function getGeometry(versionId, { offset = 0, limit = 5000 } = {}) {
   const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   return request(`/api/versions/${encodeURIComponent(versionId)}/geometry?${query.toString()}`, { timeoutMs: 120_000 });
