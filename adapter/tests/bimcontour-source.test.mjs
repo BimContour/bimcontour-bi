@@ -85,6 +85,10 @@ async function startFakeStorage(rows, fields) {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
+    if (url.pathname === `/api/versions/${versionId}/geometry/v2/manifest`) {
+      res.writeHead(200, { 'Content-Type': 'application/gzip' });
+      return res.end(Buffer.from([31,139,8,0,255]));
+    }
     if (req.method === 'GET' && url.pathname === '/api/summary') {
       return json(200, {
         name: 'BimContour Storage', models: 1, versions: 2, elements: rows.length * 2,
@@ -447,6 +451,12 @@ test('BimContour source: HTTP storage catalog -> sync -> report and viewer geome
   assert.equal((await call('/sources/active', {method:'PUT',body:{source:'tangl'}})).status,400);
 
   // Viewer proxy returns stored geometry; Tangl viewer session rejects native versions.
+  const asset = await fetch(`${base}/api/viewer/bimcontour/geometry/v2/manifest?versionId=${storage.versionId}`);
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get('content-type'), 'application/gzip');
+  assert.deepEqual([...new Uint8Array(await asset.arrayBuffer())], [31,139,8,0,255]);
+  const missing = await fetch(`${base}/api/viewer/bimcontour/geometry/v2/0?versionId=${storage.versionId}`);
+  assert.equal(missing.status, 404);
   const geometry = await call(`/viewer/bimcontour/geometry?versionId=${storage.versionId}&offset=0&limit=5000`);
   assert.equal(geometry.status, 200);
   assert.equal(geometry.body.total, 4);

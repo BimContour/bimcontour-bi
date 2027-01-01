@@ -1,1 +1,6 @@
 generated/
+# Local runtime files from pre-platform checkouts
+/data/
+/node_modules/
+/web/node_modules/
+/web/dist/

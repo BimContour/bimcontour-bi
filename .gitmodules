@@ -1,3 +1,6 @@
 [submodule "platform"]
 	path = platform
 	url = https://github.com/BimContour/bimcontour-bi-platform.git
+[submodule "viewer"]
+	path = viewer
+	url = https://github.com/BimContour/bimcontour-viewer.git
